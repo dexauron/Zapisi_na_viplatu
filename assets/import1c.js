@@ -75,6 +75,12 @@
 
   function detect(aoa) {
     const m = meta(aoa);
+    const balanceHead = aoa.slice(0, 50).findIndex((r) => {
+      const cells = (r || []).map(clean);
+      return ['Код', 'Наименование', 'Задолженность'].every((label) => cells.includes(label));
+    });
+    // Список остатков не является ни движением, ни обновлением справочника.
+    if (balanceHead >= 0) return { ...m, kind: 'balances', head: balanceHead, object: 'Остатки по контрагентам' };
     if (m.type === 'Справочник' && /контрагент/i.test(m.object)) return { kind: 'kontr', ...m };
     const register = m.type === 'Регистр накопления' && Object.entries(REGISTERS).find(([, x]) => x.title === m.object);
     if (register) {
@@ -90,6 +96,89 @@
     }
     if (/контрагент/i.test(m.object) || aoa.slice(0, 15).some((r) => /^Контрагент$/i.test(clean(r?.[0])))) return { kind: 'kontr', ...m };
     return { kind: null, ...m };
+  }
+
+  function parseBalances(aoa, info) {
+    const head = (aoa[info.head] || []).map(clean);
+    for (const label of ['Код', 'Наименование', 'Задолженность']) {
+      if (head.filter((v) => v === label).length !== 1) throw new Error(`Повторяется столбец «${label}»`);
+    }
+    const col = Object.fromEntries([['code', 'Код'], ['name', 'Наименование'], ['balance', 'Задолженность'],
+      ['full_name', 'Полное наименование'], ['comment', 'Комментарий']].map(([key, title]) => [key, head.indexOf(title)]));
+    const balances = [], codes = new Set();
+    const summary = { total: 0, blank: 0, negative_count: 0, positive_count: 0, zero_count: 0, negative_cents: 0, positive_cents: 0, net_cents: 0 };
+    for (let i = info.head + 1; i < aoa.length; i++) {
+      const cells = aoa[i] || [];
+      if (!Object.values(col).some((j) => j >= 0 && clean(cells[j]))) continue;
+      const code = clean(cells[col.code]), name = clean(cells[col.name]);
+      if (!code || !name) throw new Error(`Строка ${i + 1}: нужны код и наименование контрагента`);
+      if (typeof cells[col.code] === 'number' && !Number.isSafeInteger(cells[col.code])) throw new Error(`Строка ${i + 1}: неверный код контрагента`);
+      if (codes.has(code)) throw new Error(`Строка ${i + 1}: код контрагента повторяется`);
+      codes.add(code);
+      const raw = clean(cells[col.balance]);
+      const cents = raw ? scaled(cells[col.balance], 2) : null;
+      if (raw && cents == null) throw new Error(`Строка ${i + 1}: неверная задолженность`);
+      balances.push({ code, name, full_name: col.full_name >= 0 ? clean(cells[col.full_name]) : '',
+        comment: col.comment >= 0 ? clean(cells[col.comment]) : '', balance_cents: cents, source_row: i + 1 });
+      summary.total++;
+      if (cents == null) summary.blank++;
+      else {
+        summary.net_cents += cents;
+        if (cents < 0) { summary.negative_count++; summary.negative_cents += cents; }
+        else if (cents > 0) { summary.positive_count++; summary.positive_cents += cents; }
+        else summary.zero_count++;
+        if (![summary.net_cents, summary.negative_cents, summary.positive_cents].every(Number.isSafeInteger)) throw new Error('Общий остаток слишком велик для точного расчёта в копейках');
+      }
+    }
+    if (!balances.length) throw new Error('В файле нет остатков контрагентов');
+    if (balances.length > 10000) throw new Error('В файле больше 10 000 контрагентов');
+    return { balances, balance_summary: summary };
+  }
+
+  // Только точное наименование из 1С; похожее имя не подтверждает финансовую связь.
+  const balanceName = (v) => clean(v).normalize('NFKC').toLowerCase();
+  function compareBalances(rows, targets, { blankIsZero = false } = {}) {
+    targets = targets.map((r) => {
+      const cents = scaled(r.balance, 2);
+      if (cents == null || !Number.isSafeInteger(r.doc_count) || r.doc_count < 0) throw new Error('В данных приложения неверный остаток или число документов');
+      return { ...r, balance_cents: cents };
+    });
+    const names = new Map(), ids = new Set();
+    for (const target of targets) {
+      if (!target.id || ids.has(target.id)) throw new Error('Повторяется контрагент в данных приложения');
+      ids.add(target.id);
+      const aliases = [target.ext_key, target.company ? `${target.company} ТП ${target.full_name}` : target.full_name];
+      for (const alias of new Set(aliases.map(balanceName).filter(Boolean))) {
+        if (!names.has(alias)) names.set(alias, []);
+        names.get(alias).push(target);
+      }
+    }
+    const result = rows.map((row) => {
+      const primary = names.get(balanceName(row.name)) || [];
+      const found = primary.length ? primary : names.get(balanceName(row.full_name)) || [];
+      const candidates = [...new Map(found.map((r) => [r.id, r])).values()];
+      const source = row.balance_cents == null && blankIsZero ? 0 : row.balance_cents;
+      return { ...row, source_cents: source, candidates, target: candidates.length === 1 ? candidates[0] : null };
+    });
+    const uses = new Map();
+    for (const row of result) if (row.target) uses.set(row.target.id, (uses.get(row.target.id) || 0) + 1);
+    for (const row of result) {
+      row.calculated_cents = null; row.difference_cents = null;
+      if (!row.candidates.length) row.status = 'unmatched';
+      else if (row.candidates.length > 1) row.status = 'ambiguous';
+      else if (uses.get(row.target.id) > 1) row.status = 'shared';
+      else {
+        if (row.target.doc_count > 0) row.calculated_cents = row.target.balance_cents;
+        if (row.source_cents == null) { row.status = 'blank'; continue; }
+        if (row.target.doc_count < 1) { row.status = 'no_documents'; continue; }
+        row.difference_cents = row.calculated_cents - row.source_cents;
+        if (!Number.isSafeInteger(row.difference_cents)) throw new Error('Разница слишком велика для точного расчёта');
+        row.status = row.difference_cents === 0 ? 'equal' : 'difference';
+      }
+    }
+    const referenced = new Set(result.flatMap((r) => r.candidates.map((x) => x.id)));
+    const missing = targets.filter((r) => r.doc_count > 0 && !referenced.has(r.id));
+    return { items: result, missing, counts: result.reduce((acc, r) => ({ ...acc, [r.status]: (acc[r.status] || 0) + 1 }), {}) };
   }
 
   // Сумма по договору — та, что уходит во взаиморасчёты; «прих.» у части накладных другая (тара и т. п.)
@@ -233,6 +322,7 @@
 
   function parse(aoa) {
     const info = detect(aoa);
+    if (info.kind === 'balances') return { info, ...parseBalances(aoa, info) };
     if (info.kind === 'list') return { info, ...parseList(aoa, info) };
     if (info.kind === 'vzaimo') return { info, ...parseVzaimo(aoa, info) };
     if (Object.prototype.hasOwnProperty.call(REGISTERS, info.kind)) return { info, report: parseRegister(aoa, info) };
@@ -256,6 +346,7 @@
   // Несколько файлов за раз: суммы — из взаиморасчётов (проведённые движения), подробности — из списков документов.
   // На выходе пачки с одинаковым набором полей: поля, которых нет в файле, на сервере не трогаются.
   function prepareDocs(parsed) {
+    parsed = parsed.filter((p) => Array.isArray(p.rows));
     const byKey = new Map();
     const stats = new Map();
     const statements = parsed.filter((p) => p.info.kind === 'vzaimo' && p.checkedTotal && !p.skipped && !p.info.filtered);
@@ -299,6 +390,7 @@
   }
 
   const api = { parse, detect, prepareDocs, merge: (parsed) => prepareDocs(parsed).groups, mergeReports,
-    registers: REGISTERS, docTitle, kindOf, keyOf, date, num };
+    registers: REGISTERS, docTitle, kindOf, keyOf, date, num, compareBalances };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Doc1C = api;
 })(typeof window !== 'undefined' ? window : globalThis);
+

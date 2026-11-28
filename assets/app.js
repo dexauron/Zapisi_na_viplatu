@@ -137,6 +137,8 @@
     }
     try {
       useAccount(session.user.id);
+      // Только после проверки своей сессии: быстрый показ собственного кэша, обновление в фоне.
+      if (cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); refresh(true); return; }
       if (!(await loadAll())) return;
       lastLoad = Date.now();
       showApp();
@@ -196,7 +198,7 @@
       if (!d.me && session?.user?.email?.endsWith('@' + REP_DOMAIN)) { location.replace('index.html'); return false; }
       await signOutClean('Нет доступа: учётная запись не активна'); return false;
     }
-    st.me = d.me;
+    st.me = d.me; st.cacheStale = false;
     resetRange(); invoiceSearchCache.clear();
     st.reps = sortRu(d.reps || [], 'full_name'); st.stores = sortRu(d.stores || [], 'name');
     st.orders = d.orders || []; st.staff = sortRu(d.staff || [], 'full_name');
@@ -1114,7 +1116,7 @@
       if (!d) return;
       const link = st.payouts.find((p) => p.doc_id === d.id), basis = d.basis_id ? docById().get(d.basis_id) : null;
       const canRecord = d.kind === 'in' && !d.deleted && Number(d.open) > 0 && !link;
-      const a2 = A.sheet({ title: docLabel(d), left: 'Закрыть', body: `
+      const a2 = A.sheet({ title: docLabel(d), left: 'Назад', onBack: () => repDetail(id, 'docs'), body: `
         <div class="hero"><div class="amount">${A.fmtMoney(Number(d.inc) || Number(d.dec))}</div><div class="who">${E(docTitle(d))}</div>
           ${d.deleted ? A.pill({ label: 'Удалён в 1С', c: 'red' }) : d.kind === 'in' ? A.pill(Number(d.open) > 0 ? { label: `Не оплачено ${A.fmtMoney(d.open)}`, c: 'orange' } : { label: 'Оплачено', c: 'green' }) : ''}</div>
         <div class="section-h"><span>Из 1С</span></div>
@@ -1540,9 +1542,9 @@
     const off = !navigator.onLine, n = queue.length;
     const reviews = payoutReviews().length;
     bar.textContent = off ? (n ? `Нет сети · не отправлено: ${n}. Отправится само` : 'Нет сети · показаны сохранённые данные')
-      : n ? (queueBlocked ? `Не удалось отправить изменений: ${n}` : `Ожидают отправки: ${n}`) : reviews ? `Проверить прежние отметки выдачи: ${reviews}` : '';
+      : n ? (queueBlocked ? `Не удалось отправить изменений: ${n}` : `Ожидают отправки: ${n}`) : reviews ? `Проверить прежние отметки выдачи: ${reviews}` : st.cacheStale ? 'Показаны сохранённые данные · обновите перед сверкой' : '';
     bar.onclick = reviews && isAdmin() ? payoutQueueReview : null;
-    bar.classList.toggle('show', !!(st.me && (off || n || reviews)));
+    bar.classList.toggle('show', !!(st.me && (off || n || reviews || st.cacheStale)));
   }
   window.addEventListener('online', async () => { offlineBar(); await refresh(true); offlineBar(); });
   window.addEventListener('offline', offlineBar);
@@ -2022,7 +2024,7 @@
   // =====================================================================
   const FIELD = { amount: 'сумма', expected_date: 'приход', order_date: 'дата заказа', order_no: '№', comment: 'комментарий', status: 'статус',
     payout_date: 'дата выплаты', basis: 'основание', invoice_no: '№ накладной', reserved_amount: 'отложено по РКО', reserved_at: 'дата резерва', paid_by: 'выдал администратор', received_at: 'получено представителем', inc: 'приход', dec: 'расход', deleted: 'удалён в 1С', kontr: 'контрагент', full_name: 'ФИО', company: 'компания', phone: 'телефон', active: 'доступ',
-    store_id: 'магазин', rep_id: 'представитель', name: 'название', address: 'адрес', ext_key: 'ключ 1С' };
+    store_id: 'магазин', rep_id: 'представитель', name: 'название', address: 'адрес', ext_key: 'ключ 1С', title: 'название сверки', note: 'комментарий сверки' };
   function fmtVal(k, v) {
     if (v == null || v === '') return '—';
     if (k === 'amount' || k === 'inc' || k === 'dec') return A.fmtMoney(v);
@@ -2044,6 +2046,10 @@
       : e.entity === 'payouts' ? `выплату ${repName ? '«' + repName + '», ' : ''}${A.fmtMoney(d.amount)}`
       : e.entity === 'reps' ? `представителя «${d.full_name || ''}»` : e.entity === 'stores' ? `магазин «${d.name || ''}»`
       : e.entity === 'docs' ? `${(d.title || 'документ').toLowerCase()} ${d.in_no ? '№ ' + d.in_no : 'от ' + A.fmtDate(String(d.doc_at || '').slice(0, 10))}${d.kontr ? ' («' + d.kontr + '»)' : ''}` : '';
+    if (e.entity === 'debt_checks') {
+      const labels = { review: 'проверил накладную в сверке', confirm: 'подтвердил поставщика в сверке', edit: 'изменил сверку', delete: 'удалил сверку', restore: 'восстановил сверку' };
+      return { who, what: `${labels[e.action] || 'изменил сверку'} «${d.title || ''}»` };
+    }
     let what;
     if (e.action === 'import') what = d.kind === 'docs' ? `загрузил документы 1С${(d.files || []).length ? ': ' + d.files.map((f) => f.kind).join(', ') : ''}${d.deleted ? ', удалено в 1С ' + d.deleted : ''}`
       : `загрузил справочник из 1С: новых ${d.added}, изменено ${d.updated}${d.deactivated ? ', отключено ' + d.deactivated : ''}`;
@@ -2088,7 +2094,7 @@
   }
   function historySheet() {
     const api = A.sheet({ title: 'История изменений', left: 'Закрыть', body: `
-      <div class="segmented" id="hseg" style="margin-top:8px"><button data-k="all" class="on">Все</button><button data-k="orders">Заказы</button><button data-k="payouts">Выплаты</button><button data-k="reps">Справочник</button><button data-k="docs">1С</button></div>
+      <div class="segmented" id="hseg" style="margin-top:8px"><button data-k="all" class="on">Все</button><button data-k="orders">Заказы</button><button data-k="payouts">Выплаты</button><button data-k="reps">Справочник</button><button data-k="docs">1С</button><button data-k="debt_checks">Сверки</button></div>
       <div id="hper"></div><div id="hbox">${A.skeleton(8, true)}</div>` });
     const box = api.body.querySelector('#hbox'), perBox = api.body.querySelector('#hper');
     let cur = 'all';

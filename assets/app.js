@@ -1713,6 +1713,7 @@
     $('body').innerHTML = `<div id="one-top"></div><div id="one-list">${A.skeleton(6)}</div>
       <div class="section-h"><span>Данные 1С</span></div><div class="list">
         <button class="cell action" data-one="import">Загрузить из 1С</button>
+        <button class="cell action" data-one="factual">Фактические долги по бумажным накладным</button>
         <button class="cell action" data-one="registers">Причины возвратов и списаний</button>
         <button class="cell action" data-one="xls">Выгрузить в Excel</button>
         <button class="cell danger" data-one="purge">Удалить загруженное за период</button></div>
@@ -1844,6 +1845,7 @@
     if (e.target.closest('[data-more]')) { st.one.limit += 300; drawOneList(); return; }
     const a = e.target.closest('[data-one]')?.dataset.one;
     if (a === 'import') return import1C();
+    if (a === 'factual') return window.FactualDebt.open({ A, sb, owner: () => isAdmin() ? st.me.user_id : null, history: (id) => repDetail(id, 'docs') });
     if (a === 'registers') return showRegisterReports();
     if (a === 'purge') return purge1C();
     if (a === 'xls') return oneExcel();

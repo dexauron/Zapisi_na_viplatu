@@ -615,3 +615,9 @@ button.per-arr:active { background: var(--fill); }
   .search-results .cell { padding: 15px 18px; }
 }
 @media (prefers-reduced-motion: reduce) { .search input { transition: none; } }
+
+.factual-tick { display:flex; align-items:center; justify-content:center; min-width:44px; min-height:48px; flex-shrink:0; }
+.factual-tick input { width:22px; height:22px; accent-color:var(--blue); }
+.factual-item { display:flex; flex-direction:column; text-align:left; flex:1; min-width:0; padding:10px 0; border:0; background:transparent; color:var(--label); font:inherit; cursor:pointer; }
+.factual-item .t, .factual-item .s { display:block; overflow-wrap:anywhere; }
+.factual-item .s { color:var(--label2); font-size:13px; margin-top:4px; }

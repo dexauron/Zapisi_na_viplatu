@@ -1713,6 +1713,7 @@
     $('body').innerHTML = `<div id="one-top"></div><div id="one-list">${A.skeleton(6)}</div>
       <div class="section-h"><span>Данные 1С</span></div><div class="list">
         <button class="cell action" data-one="import">Загрузить из 1С</button>
+        <button class="cell action" data-one="factual">Фактические долги по бумажным накладным</button>
         <button class="cell action" data-one="registers">Причины возвратов и списаний</button>
         <button class="cell action" data-one="xls">Выгрузить в Excel</button>
         <button class="cell danger" data-one="purge">Удалить загруженное за период</button></div>
@@ -1844,6 +1845,7 @@
     if (e.target.closest('[data-more]')) { st.one.limit += 300; drawOneList(); return; }
     const a = e.target.closest('[data-one]')?.dataset.one;
     if (a === 'import') return import1C();
+    if (a === 'factual') return window.FactualDebt.open({ A, sb, owner: () => isAdmin() ? st.me.user_id : null, history: (id) => repDetail(id, 'docs') });
     if (a === 'registers') return showRegisterReports();
     if (a === 'purge') return purge1C();
     if (a === 'xls') return oneExcel();
@@ -2159,6 +2161,117 @@
   const reportPeriod = (from, to) => from && to ? `${A.fmtDate(from)} – ${A.fmtDate(to)}` : '';
   const importCount = (n) => Number(n ?? 0).toLocaleString('ru-RU');
   const importLine = (label, value) => `<div class="cell static"><div class="main">${E(label)}</div><div class="value">${E(value)}</div></div>`;
+  const BALANCE_STATUS = { equal: 'Суммы совпали', difference: 'Есть разница', blank: 'В файле сумма не указана',
+    unmatched: 'Контрагент не найден', ambiguous: 'Несколько совпадений', shared: 'Разные коды совпали с одним контрагентом', no_documents: 'Нет документов для расчёта' };
+  function checkSupplierBalances(file) {
+    if (!isAdmin()) return;
+    const owner = st.me.user_id;
+    const api = A.sheet({ title: 'Проверка долгов', left: 'Закрыть', body: `
+      <div class="footer-note">${E(file.name)} · ${importCount(file.balances.length)} контрагентов.
+        В файле нет даты остатков. Укажите дату, на которую он сформирован.</div>
+      <div class="list">${field('Дата остатков в файле', '<input id="balance-date" type="date" required aria-label="Дата остатков в файле">')}</div>
+      <label class="field"><input id="balance-zero" type="checkbox"> В этой выгрузке пустая задолженность означает ноль</label>
+      <div class="footer-note">Сравниваются остатки по всем загруженным документам до конца выбранного дня.
+        Нужны та же фирма и валюта, начальные остатки, приходы, оплаты, возвраты и корректировки.
+        Ручная запись на выплату не считается оплатой.</div>
+      <button class="btn blue" type="button" data-act="balance-check">Проверить по документам</button>
+      <div id="balance-result" aria-live="polite"></div>` });
+    const f = api.body, dateInput = f.querySelector('#balance-date'), zeroInput = f.querySelector('#balance-zero'), box = f.querySelector('#balance-result');
+    let snapshot = null, comparison = null, sequence = 0, query = '', view = 'issues', limit = 100;
+    const validOwner = () => f.isConnected && st.me?.user_id === owner && isAdmin();
+    const amount = (cents) => cents == null ? 'Не указано' : A.fmtMoney(cents / 100);
+    const invalidate = () => { sequence++; snapshot = null; comparison = null; box.innerHTML = ''; };
+    dateInput.addEventListener('change', invalidate);
+    zeroInput.addEventListener('change', () => { if (snapshot && validOwner()) update(); });
+    function update() {
+      comparison = window.Doc1C.compareBalances(file.balances, snapshot.items, { blankIsZero: zeroInput.checked });
+      limit = 100;
+      draw();
+    }
+    function draw() {
+      const counts = comparison.counts;
+      box.innerHTML = `<div class="section-h"><span>На ${E(A.fmtDate(snapshot.as_of))}</span></div><div class="list">
+        ${importLine('Суммы совпали', importCount(counts.equal))}
+        ${importLine('Есть разница', importCount(counts.difference))}
+        ${importLine('Нужно проверить', importCount(file.balances.length - (counts.equal || 0) - (counts.difference || 0)))}
+        ${importLine('Только в документах', importCount(comparison.missing.length))}</div>
+        <div class="footer-note">Совпадение сумм не подтверждает фактический долг. Разница сама по себе не является оплатой или основанием расходника.
+          Пустые суммы ${zeroInput.checked ? 'считаются нулём по вашему выбору' : 'оставлены неизвестными'}.
+          Сопоставление выполнено по точному наименованию; код из файла сохранён в результате.</div>
+        <div class="list">${field('Поиск', `<input id="balance-search" type="search" aria-label="Поиск в проверке долгов" placeholder="Код, ФИО, ИП или сумма" value="${E(query)}">`)}
+          ${field('Показать', `<select id="balance-view" aria-label="Фильтр проверки долгов"><option value="issues"${view === 'issues' ? ' selected' : ''}>Расхождения и вопросы</option>
+            <option value="all"${view === 'all' ? ' selected' : ''}>Все строки файла</option><option value="missing"${view === 'missing' ? ' selected' : ''}>Только в документах</option></select>`)}</div>
+        <div id="balance-rows"></div><button class="btn plain" type="button" data-act="balance-export">Весь результат в Excel</button>`;
+      box.querySelector('#balance-search').addEventListener('input', (event) => { query = event.target.value; limit = 100; drawRows(); });
+      box.querySelector('#balance-view').addEventListener('change', (event) => { view = event.target.value; limit = 100; drawRows(); });
+      drawRows();
+    }
+    function drawRows() {
+      const rowsBox = box.querySelector('#balance-rows');
+      const search = query.replace(/−/g, '-').replace(/(^|\s)-(?=\d)/g, '$1');
+      if (view === 'missing') {
+        const rows = A.rank(search, comparison.missing, (r) => ({ names: [r.full_name], companies: [r.company], phones: [r.phone] }));
+        rowsBox.innerHTML = `<div class="section-h"><span>Нет строки в файле · ${importCount(rows.length)}</span></div>` + (rows.length ? rows.slice(0, limit).map((r) =>
+          `<div class="list"><div class="cell static"><div class="main"><div class="t wrap">${E(repLabel(r))}</div>
+            <div class="s">Отсутствие строки не означает нулевой долг</div></div></div>
+            ${importLine('По документам', amount(r.balance_cents))}
+            <button class="cell action" type="button" data-balance-rep="${E(r.id)}">Открыть историю 1С</button></div>`).join('') : A.emptyState('Таких контрагентов нет'))
+          + (rows.length > limit ? '<button class="btn plain" type="button" data-balance-more>Показать ещё</button>' : '');
+        return;
+      }
+      const source = comparison.items.filter((r) => view === 'all' || r.status !== 'equal');
+      const rows = A.rank(search, source, (r) => ({ names: [r.name, r.full_name, r.target?.full_name], companies: [r.target?.company],
+        phones: [r.target?.phone], numbers: [r.code], amounts: [r.source_cents, r.calculated_cents].filter((v) => v != null).map((v) => Math.abs(v) / 100) }));
+      rowsBox.innerHTML = `<div class="section-h"><span>Найдено · ${importCount(rows.length)}</span></div>` + (rows.length ? rows.slice(0, limit).map((r) =>
+        `<details class="list" style="margin:8px 0"><summary class="cell"><div class="main"><div class="t wrap">${E(r.name)}</div>
+          <div class="s wrap">Код ${E(r.code)} · ${E(BALANCE_STATUS[r.status])}</div></div><span class="chev" aria-hidden="true">⌄</span></summary>
+          ${importLine('По файлу 1С', amount(r.source_cents))}${importLine('По документам', amount(r.calculated_cents))}
+          ${r.difference_cents != null ? importLine('Документы минус файл', amount(r.difference_cents)) : ''}
+          ${r.target ? importLine('Документов', importCount(r.target.doc_count)) + importLine('Приходов / оплат / возвратов', [r.target.in_count, r.target.pay_count, r.target.return_count].map(importCount).join(' / '))
+            + `<button class="cell action" type="button" data-balance-rep="${E(r.target.id)}">Открыть историю 1С</button>` : ''}
+          ${r.candidates.length > 1 ? '<div class="footer-note">Нужно уточнить связь с контрагентом. Автоматическая корректировка не подготовлена.</div>' : ''}</details>`).join('') : A.emptyState('Расхождений по этому отбору нет'))
+        + (rows.length > limit ? '<button class="btn plain" type="button" data-balance-more>Показать ещё</button>' : '');
+    }
+    f.addEventListener('click', (event) => {
+      if (event.target.closest('[data-balance-more]') && comparison && validOwner()) { limit += 100; drawRows(); return; }
+      const id = event.target.closest('[data-balance-rep]')?.dataset.balanceRep;
+      if (id && validOwner()) repDetail(id, 'docs');
+    });
+    onActs(api, {
+      'balance-check': async () => {
+        if (!validOwner()) return;
+        if (!dateInput.value || !dateInput.checkValidity()) { dateInput.reportValidity(); return; }
+        const id = ++sequence, asOf = dateInput.value;
+        snapshot = null; comparison = null;
+        box.innerHTML = '<div class="footer-note" role="status">Проверяем загруженные документы…</div>';
+        api.busy(true);
+        try {
+          const { data, error } = await sb.rpc('check_supplier_balances', { p_as_of: asOf });
+          if (!validOwner() || id !== sequence) return;
+          if (error) throw error;
+          if (data?.as_of !== asOf || !Array.isArray(data.items)) throw new Error('Получен неполный ответ проверки остатков');
+          snapshot = data; update();
+        } catch (e) {
+          if (validOwner() && id === sequence) {
+            snapshot = null; comparison = null;
+            box.innerHTML = A.emptyState('Проверка не выполнена', /check_supplier_balances/.test(e.message || '')
+              ? 'Для этой проверки требуется обновить базу приложения.' : humanError(e));
+          }
+        } finally { api.busy(false); }
+      },
+      'balance-export': async () => {
+        if (!comparison || !validOwner()) return;
+        const rows = comparison.items.map((r) => [snapshot.as_of, r.code, r.name, r.full_name || null,
+          r.source_cents == null ? null : r.source_cents / 100, r.calculated_cents == null ? null : r.calculated_cents / 100,
+          r.difference_cents == null ? null : r.difference_cents / 100, BALANCE_STATUS[r.status], r.target?.doc_count ?? null]);
+        for (const r of comparison.missing) rows.push([snapshot.as_of, null, repLabel(r), null, null, r.balance_cents / 100, null, 'Нет строки в файле', r.doc_count]);
+        try { await A.toExcel(`Проверка остатков ${snapshot.as_of}`, [{ name: 'Проверка',
+          head: ['Дата остатков', 'Код контрагента 1С', 'Наименование', 'Полное наименование', 'Остаток в файле 1С',
+            'Остаток по документам', 'Документы минус файл', 'Результат проверки', 'Документов'], rows }]); }
+        catch (e) { A.toast(humanError(e), true); }
+      },
+    });
+  }
   async function showRegisterReports() {
     const api = A.sheet({ title: 'Причины возвратов и списаний', left: 'Закрыть', body: A.skeleton(3) });
     const { data, error } = await sb.from('one_c_register_reports').select('id,kind,period_start,period_end,row_count,summary')
@@ -2209,6 +2322,12 @@
     const pick = f.querySelector('[data-act=pick]');
     let parsed = [], groups = [], reports = [], docStats = new Map(), running = false;
     const line = importLine, n = importCount;
+    const balanceButtons = () => parsed.map((p, i) => p.balances
+      ? `<button class="btn plain" type="button" data-balance-file="${i}">Проверить остатки · ${E(p.name)}</button>` : '').join('');
+    f.addEventListener('click', (event) => {
+      const i = event.target.closest('[data-balance-file]')?.dataset.balanceFile;
+      if (i != null && !running && parsed[Number(i)]?.balances) checkSupplierBalances(parsed[Number(i)]);
+    });
     onActs(api, { pick: () => input.click(), run: () => run() });
     input.addEventListener('change', async () => {
       const files = [...input.files]; input.value = ''; if (!files.length) return;
@@ -2239,6 +2358,11 @@
       } finally { pick.disabled = false; }
       const canImport = groups.length || reports.length || parsed.some((p) => p.reps?.length);
       box.innerHTML = parsed.map((p) => {
+        if (p.info.kind === 'balances') return `<div class="section-h"><span>${E(p.name)}</span></div><div class="list">
+          ${line('Вид', 'Контрольные остатки по контрагентам')}${line('Контрагентов', n(p.balance_summary.total))}
+          ${line('Отрицательные / положительные', `${n(p.balance_summary.negative_count)} / ${n(p.balance_summary.positive_count)}`)}
+          ${line('Пустая задолженность', n(p.balance_summary.blank))}</div><div class="footer-note">Этот файл используется для сравнения с документами.
+            Он не создаёт приходы, расходники или отметки оплаты.</div>`;
         if (p.info.kind === 'kontr') return `<div class="section-h"><span>${E(p.name)}</span></div><div class="list">${line('Вид', 'Контрагенты')}
           ${line('В файле', p.reps.length)}${line('Новых', p.diff.added.length)}${line('Изменится', p.diff.updated.length)}</div>`;
         if (!p.info.kind) return `<div class="section-h"><span>${E(p.name)}</span></div><div class="footer-note warn">Формат выгрузки 1С не распознан.</div>`;
@@ -2261,7 +2385,7 @@
           ${p.skipped || missing.length ? '<div class="footer-note">Для этого списка отключена отметка отсутствующих документов как удалённых.</div>' : ''}`;
       }).join('') + (canImport ? `<div class="footer-note">${n(groups.reduce((sum, g) => sum + g.rows.length, 0))} уникальных документов к загрузке.
           При повторной загрузке программа обновит документы и отчёты за тот же период.</div><button class="btn blue" type="button" data-act="run">Загрузить</button>
-          <div id="imp-progress" class="footer-note" style="text-align:center"></div>` : '');
+          <div id="imp-progress" class="footer-note" style="text-align:center"></div>` : balanceButtons());
       f.querySelector('[data-act=pick]').textContent = 'Выбрать другие файлы';
       f.querySelector('[data-act=pick]').className = 'btn plain';
     });
@@ -2326,10 +2450,11 @@
             + line('Записей «Деньги отложены» по расходникам', n(fin.payouts_reserved)) : ''}</div>
         ${fin?.not_deleted?.length ? `<div class="footer-note warn">Похоже, файл неполный (${E(fin.not_deleted.join('; '))}) — отсутствующие документы не помечены удалёнными.</div>` : ''}
         ${reports.length ? btn('registers', 'Открыть отчёты по причинам') : ''}
-        ${st.unrec?.n ? `<button class="btn plain" type="button" data-act="unrec">Накладные без записи · ${st.unrec.n}</button>` : ''}`;
+        ${st.unrec?.n ? `<button class="btn plain" type="button" data-act="unrec">Накладные без записи · ${st.unrec.n}</button>` : ''}${balanceButtons()}`;
       onActs(api, { unrec: () => { api.close(); openOneC('norec'); }, registers: () => { api.close(); showRegisterReports(); } });
       f.querySelector('[data-act=pick]').classList.add('hidden');
       api.busy(false);
+      running = false;
     }
   }
   function importReps() {
@@ -2571,3 +2696,4 @@
   });
   boot();
 })();
+

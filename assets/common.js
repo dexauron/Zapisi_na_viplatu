@@ -164,8 +164,10 @@
     clearTimeout(toastT);
     if (toastEl) { toastEl.classList.remove('show'); toastEl.textContent = ''; }
   }
-  function sheet({ title = '', left = 'Отмена', right = null, body = '', onMount }) {
+  window.addEventListener('popstate', () => { if (current) current.goBack(true); });
+  function sheet({ title = '', left = 'Отмена', right = null, body = '', onMount, onBack }) {
     if (current) current.close(true);
+    if (!history.state?.sverkaOverlay) history.pushState({ ...history.state, sverkaOverlay: true }, '');
     const back = document.createElement('div'); back.className = 'sheet-back';
     const el = document.createElement('div'); el.className = 'sheet'; el.setAttribute('role', 'dialog');
     el.innerHTML = `<div class="sheet-bar"><div class="grab"></div>
@@ -179,20 +181,27 @@
     document.body.classList.add('sheet-on');
     requestAnimationFrame(() => { back.classList.add('open'); el.classList.add('open'); });
     const api = {
-      el, body: el.querySelector('.sheet-body'),
+      el, closed: false, body: el.querySelector('.sheet-body'),
       close(instant) {
+        api.closed = true;
         if (current === api) { current = null; document.body.classList.remove('sheet-on'); }
         document.removeEventListener('keydown', onKey);
         document.body.style.overflow = '';
         back.classList.remove('open'); el.classList.remove('open');
         setTimeout(() => { back.remove(); el.remove(); }, instant ? 0 : 320);
       },
+      goBack(fromBrowser = false) {
+        if (current !== api) return;
+        api.close(true);
+        if (onBack) onBack();
+        else if (!fromBrowser && history.state?.sverkaOverlay) history.back();
+      },
       busy(on) { el.querySelectorAll('button').forEach((b) => (b.disabled = on)); },
     };
-    back.addEventListener('click', () => api.close());
-    const onKey = (e) => { if (e.key === 'Escape' && current === api) api.close(); };
+    back.addEventListener('click', () => api.goBack());
+    const onKey = (e) => { if (e.key === 'Escape' && current === api) api.goBack(); };
     document.addEventListener('keydown', onKey);
-    el.querySelector('[data-x=left]').addEventListener('click', () => api.close());
+    el.querySelector('[data-x=left]').addEventListener('click', () => api.goBack());
     const rb = el.querySelector('[data-x=right]');
     if (right) rb.addEventListener('click', () => right.onClick(api)); else rb.style.visibility = 'hidden';
     // Лист тянется пальцем вниз (за шапку или когда содержимое прокручено до верха) и закрывается
@@ -215,7 +224,7 @@
       if (y0 == null) return;
       const fast = dy / Math.max(1, Date.now() - t0) > 0.5;
       el.style.transition = ''; back.style.opacity = '';
-      if (drag && (dy > 140 || (fast && dy > 40))) { el.style.transform = 'translateY(100%)'; haptic(); api.close(); }
+      if (drag && (dy > 140 || (fast && dy > 40))) { el.style.transform = 'translateY(100%)'; haptic(); api.goBack(); }
       else el.style.transform = '';
       y0 = null; drag = false;
     });

@@ -25,34 +25,41 @@
     const field = (label, control) => `<label class="field"><span>${E(label)}</span>${control}</label>`;
     const text = (v) => E(String(v ?? ''));
     const fail = (e) => A.toast(/Failed to fetch|NetworkError/i.test(e?.message || '') ? 'Нет связи с сервером. Сверка не сохраняется без сети.' : e?.message || String(e), true);
+    const reads = new Map();
     async function call(name, args = {}) {
       if (!valid()) throw new Error('Учётная запись изменилась. Откройте сверку заново.');
       if (!navigator.onLine) throw new Error('Нет сети. Подключитесь для сохранения сверки.');
+      const cacheKey=JSON.stringify(args),cached=name==='get_debt_check'?reads.get(cacheKey):null;
+      if(cached&&Date.now()-cached.at<8000)return JSON.parse(JSON.stringify(cached.data));
+      if(name!=='get_debt_check'&&name!=='debt_check_history'&&name!=='export_debt_check')reads.clear();
       const { data, error } = await sb.rpc(name, args); if (error) throw error;
+      if(name==='get_debt_check')reads.set(cacheKey,{at:Date.now(),data:JSON.parse(JSON.stringify(data))});
       if (!valid()) throw new Error('Учётная запись изменилась. Откройте сверку заново.');
       return data;
     }
-    const live = (api) => valid() && api.el.isConnected;
+    const live = (api) => valid() && !api.closed && api.el.isConnected;
     function bind(api, selector, handler) {
       api.body.addEventListener('click', (event) => {
         const button = event.target.closest(selector); if (button && live(api)) handler(button, event);
       });
     }
-    async function home() {
+    async function home(showDeleted = false) {
       const api = A.sheet({ title: 'Фактические долги', left: 'Закрыть', body: `<button class="btn blue" data-factual-new>Начать сверку</button>
         <div class="footer-note">Возьмите бумажную накладную, найдите её и подтвердите оставшийся долг. Галочка означает проверенную сумму.
-        Непроверенные строки остаются неизвестными. Выплаты и документы 1С не меняются.</div><div data-factual-checks>${A.skeleton(3)}</div>` });
+        Непроверенные строки остаются неизвестными. Выплаты и документы 1С не меняются.</div><label class="field"><input type="checkbox" data-factual-deleted ${showDeleted ? 'checked' : ''}> Показать удалённые сверки</label><div data-factual-checks>${A.skeleton(3)}</div>` });
       bind(api, '[data-factual-new]', () => create());
+      api.body.querySelector('[data-factual-deleted]').addEventListener('change',(e)=>home(e.target.checked));
       bind(api, '[data-factual-check]', (button) => suppliers(button.dataset.factualCheck));
       try {
         const data = await call('get_debt_check'); if (!live(api)) return;
+        data.checks = data.checks.filter(c => showDeleted ? c.deleted_at : !c.deleted_at);
         api.body.querySelector('[data-factual-checks]').innerHTML = data.checks.length ? `<div class="section-h"><span>Сохранённые сверки</span></div><div class="list">${data.checks.map((c) =>
-          `<button class="cell action" data-factual-check="${text(c.id)}"><div class="main"><div class="t">${text(c.title)}</div><div class="s">На ${text(A.fmtDate(c.as_of))}</div></div><span class="chev">›</span></button>`).join('')}</div>` : A.emptyState('Сверок пока нет');
+          `<button class="cell action" data-factual-check="${text(c.id)}"><div class="main"><div class="t">${text(c.title)}</div><div class="s">На ${text(A.fmtDate(c.as_of))}${c.deleted_at ? ' · удалена' : ''}</div></div><span class="chev">›</span></button>`).join('')}</div>` : A.emptyState('Сверок пока нет');
       } catch (e) { if (live(api)) api.body.querySelector('[data-factual-checks]').innerHTML = A.emptyState('Не удалось открыть сверки', e.message); }
     }
     function create() {
       const id = crypto.randomUUID();
-      const api = A.sheet({ title: 'Новая сверка', left: 'Отмена', body: `<div class="list">${field('Название', '<input data-factual-title maxlength="120" value="Бумажные долги" required>')}
+      const api = A.sheet({ title: 'Новая сверка', left: 'Назад', onBack: home, body: `<div class="list">${field('Название', '<input data-factual-title maxlength="120" value="Бумажные долги" required>')}
         ${field('Дата сверки', `<input data-factual-date type="date" value="${text(A.today())}" required>`)}</div>
         <div class="footer-note">Сначала загрузите в программу все документы 1С, включая расходники, возвраты и корректировки.
         Снимок использует текущие остатки накладных. Дата должна быть не раньше последнего загруженного движения.
@@ -68,17 +75,55 @@
         finally { running = false; if (live(api)) api.busy(false); }
       });
     }
+    function settings(check, back) {
+      const api=A.sheet({title:'Настройки сверки',left:'Назад',onBack:back,body:`<div class="list">
+        ${field('Название',`<input data-check-title maxlength="120" value="${text(check.title)}">`)}
+        ${field('Комментарий',`<textarea data-check-note maxlength="2000">${text(check.note||'')}</textarea>`)}</div>
+        <div class="footer-note">Дата снимка ${text(A.fmtDate(check.as_of))} сохраняется. Суммы меняются в проверке накладных. Удаление обратимо, решения и история остаются.</div>
+        <button class="btn blue" data-check-save>Сохранить изменения</button>
+        <button class="btn ${check.deleted_at?'plain':'danger'}" data-check-delete>${check.deleted_at?'Восстановить сверку':'Удалить сверку'}</button>`});
+      let running=false;
+      async function save(deleted) {
+        if(running)return;
+        if(deleted&&!confirm('Удалить сверку из рабочего списка? Все решения и история сохранятся, сверку можно восстановить.'))return;
+        const title=api.body.querySelector('[data-check-title]').value.trim(),note=api.body.querySelector('[data-check-note]').value;
+        if(!title)return A.toast('Укажите название',true);
+        running=true;api.busy(true);
+        try {await call('update_debt_check',{p_id:check.id,p_version:check.version,p_title:title,p_note:note,p_deleted:deleted});if(live(api)){if(deleted)home();else back();}}
+        catch(e){if(live(api))fail(e);}finally{running=false;if(live(api))api.busy(false);}
+      }
+      bind(api,'[data-check-save]',()=>save(!!check.deleted_at));
+      bind(api,'[data-check-delete]',()=>save(!check.deleted_at));
+    }
+    function eventDetails(e) {
+      const d=e.details||{}, labels={title:'Название',note:'Комментарий',deleted_at:'Удаление'};
+      if(d.before&&d.after) return Object.entries(labels).filter(([k])=>d.before[k]!==d.after[k]).map(([k,label])=>`${label}: ${d.before[k]??'—'} → ${d.after[k]??'—'}`).join('\n')||'Данные сверки сохранены';
+      if(e.action==='review') return `Осталось по факту: ${d.actual===null?'не проверено':money(d.actual)}\nПропущенный РКО: ${money(d.cash||'0')}\nДата выдачи: ${d.paid_on||'—'}\nПричина: ${d.reason||'—'}`;
+      if(e.action==='confirm') return `Подтверждён остаток вне накладных: ${money(d.residual||'0')}`;
+      return 'Решение сохранено';
+    }
+    async function audit(check,back) {
+      const api=A.sheet({title:'История сверки',left:'Назад',onBack:back,body:A.skeleton(3)});
+      try {
+        const events=await call('debt_check_history',{p_check:check.id});if(!live(api))return;
+        const labels={review:'Изменение проверки накладной',confirm:'Подтверждение поставщика',edit:'Изменение сверки',delete:'Удаление сверки',restore:'Восстановление сверки'};
+        api.body.innerHTML=events.length?`<div class="list">${events.map(e=>`<details class="cell static"><summary>${text(labels[e.action]||e.action)}${e.invoice_no?' · № '+text(e.invoice_no):''}${e.supplier_name?' · '+text(e.supplier_name):''} · ${text(e.actor_name||'Администратор')}<div class="s">${text(new Date(e.happened_at).toLocaleString('ru-RU'))}</div></summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${text(eventDetails(e))}</pre></details>`).join('')}</div>`:A.emptyState('Изменений пока нет');
+      }catch(e){if(live(api))api.body.innerHTML=A.emptyState('Не удалось загрузить историю',e.message);}
+    }
     async function suppliers(checkId, query = '') {
-      const api = A.sheet({ title: 'Фактические долги', left: 'Закрыть', body: A.skeleton(5) });
+      const api = A.sheet({ title: 'Фактические долги', left: 'Назад', onBack: home, body: A.skeleton(5) });
       try {
         const data = await call('get_debt_check', { p_check: checkId }); if (!live(api)) return;
-        const rows = data.suppliers, done = rows.filter(ready), stale = rows.filter((s) => s.stale).length;
+        const deleted = !!data.check.deleted_at;
+        const rows = data.suppliers, done = deleted ? [] : rows.filter(ready), stale = rows.filter((s) => s.stale).length;
         let total = 0; for (const s of done) { total += cents(s.actual_balance); if (!Number.isSafeInteger(total)) throw new Error('Итог слишком велик'); }
         api.body.innerHTML = `<div class="section-h"><span>${text(data.check.title)}</span><span>${text(A.fmtDate(data.check.as_of))}</span></div>
           <div class="list"><div class="cell static"><div class="main">Поставщиков завершено</div><div class="value">${done.length} / ${rows.length}</div></div>
           <div class="cell static"><div class="main">Подтверждённый остаток завершённых</div><div class="value">${text(A.fmtMoney(total / 100))}</div></div></div>
           <div class="footer-note">Минус — должны поставщику; плюс — аванс у поставщика. Незавершённые поставщики в этот итог не входят.
           ${stale ? `Документы изменились у ${stale} поставщиков: старые решения видны, экспорт заблокирован для этих поставщиков.` : ''}</div>
+          <div class="list"><button class="cell action" data-factual-settings>${deleted ? 'Восстановить / изменить сверку' : 'Изменить / удалить сверку'}</button><button class="cell action" data-factual-audit>История изменений и удалений</button></div>
+          ${deleted ? '<div class="footer-note">Сверка удалена. Решения и история сохранены, доступен только просмотр.</div>' : ''}
           <button class="btn blue" data-factual-export ${done.length ? '' : 'disabled'}>Списки корректировок и РКО в Excel</button>
           <div class="list">${field('Найти поставщика', `<input type="search" data-factual-search aria-label="Найти поставщика в бумажной сверке" placeholder="ФИО, ИП, телефон или сумма" value="${text(query)}">`)}</div>
           <div data-factual-suppliers></div><button class="btn plain" data-factual-home>Все сверки</button>`;
@@ -89,6 +134,8 @@
             <div class="s">${text([s.company, s.phone].filter(Boolean).join(' · '))}</div><div class="s">${s.stale ? 'Документы изменились' : ready(s) ? 'Проверено полностью' : `Не проверено накладных: ${s.unchecked}`}</div></div>
             <div class="value">${text(money(ready(s) ? s.actual_balance : s.base))}<span class="chev">›</span></div></button>`).join('')}</div>${result.length>150 ? '<div class="footer-note">Показаны первые 150. Уточните поиск.</div>' : ''}` : A.emptyState('Поставщик не найден');
         };
+        bind(api, '[data-factual-settings]', () => settings(data.check, () => suppliers(checkId, query)));
+        bind(api, '[data-factual-audit]', () => audit(data.check, () => suppliers(checkId, query)));
         draw(); api.body.querySelector('[data-factual-search]').addEventListener('input', (e) => { query = e.target.value; draw(); });
         bind(api, '[data-factual-rep]', (button) => supplier(checkId, button.dataset.factualRep, query));
         bind(api, '[data-factual-home]', () => home());
@@ -119,16 +166,17 @@
       } catch (e) { if (live(api)) { api.body.innerHTML = A.emptyState('Не удалось открыть сверку',e.message)+'<button class="btn plain" data-factual-home>Все сверки</button>'; bind(api,'[data-factual-home]',()=>home()); } }
     }
     async function supplier(checkId, repId, parentQuery = '', invoiceQuery = '', all = false) {
-      const api = A.sheet({ title: 'Накладные по факту', left: 'Закрыть', body: A.skeleton(4) });
+      const api = A.sheet({ title: 'Накладные по факту', left: 'Назад', onBack: () => suppliers(checkId, parentQuery), body: A.skeleton(4) });
       try {
         const data=await call('get_debt_check',{p_check:checkId,p_rep:repId}); if(!live(api))return;
         const s=data.suppliers[0]; if(!s)throw new Error('Поставщик не найден');
+        if(data.check.deleted_at) s.stale=true;
         let limit=100;
         api.body.innerHTML=`<div class="hero"><div class="who">${text(s.name)}</div><div class="who">${text([s.company,s.phone].filter(Boolean).join(' · '))}</div></div>
           <div class="list"><div class="cell static"><div class="main">Остаток в загруженной базе</div><div class="value">${text(money(s.base))}</div></div>
           <div class="cell static"><div class="main">Подтверждено по накладным</div><div class="value">${text(money(s.actual_invoices))}</div></div>
           <div class="cell static"><div class="main">Не проверено накладных</div><div class="value">${s.unchecked}</div></div></div>
-          <div class="footer-note">${s.stale?'Документы 1С изменились. Этот снимок доступен для просмотра. Создайте новую сверку после загрузки документов.':ready(s)?`Сверка завершена. Фактический остаток: ${text(money(s.actual_balance))}.`:'Отмечайте только проверенные бумажные накладные. Снятая галочка означает «не проверено». Если долг другой или деньги уже выдавали, откройте сумму.'}</div>
+          <div class="footer-note">${data.check.deleted_at?'Сверка удалена, доступен только просмотр.':s.stale?'Документы 1С изменились. Этот снимок доступен для просмотра. Создайте новую сверку после загрузки документов.':ready(s)?`Сверка завершена. Фактический остаток: ${text(money(s.actual_balance))}.`:'Отмечайте только проверенные бумажные накладные. Снятая галочка означает «не проверено». Если долг другой или деньги уже выдавали, откройте сумму.'}</div>
           <button class="btn blue" data-factual-confirm ${s.stale?'disabled':''}>Завершить сверку поставщика</button>
           <div class="list">${field('Найти накладную',`<input data-factual-invoice-search type="search" aria-label="Найти накладную в бумажной сверке" placeholder="Номер или сумма" value="${text(invoiceQuery)}">`)}
           ${field('Показать',`<select data-factual-all><option value="open" ${all?'':'selected'}>Долги и проверенные</option><option value="all" ${all?'selected':''}>Все накладные, включая закрытые</option></select>`)}</div>
@@ -161,7 +209,7 @@
       }catch(e){if(live(api)){api.body.innerHTML=A.emptyState('Не удалось открыть накладные',e.message)+'<button class="btn plain" data-factual-back>К поставщикам</button>';bind(api,'[data-factual-back]',()=>suppliers(checkId,parentQuery));}}
     }
     function edit(i,s,check,back){
-      const api=A.sheet({title:'Проверка накладной',left:'Закрыть',body:`<div class="hero"><div class="who">${text(s.name)}</div><div class="amount">№ ${text(i.invoice_no||i.num)}</div><div class="who">${text(A.fmtDate(i.doc_at.slice(0,10)))}</div></div>
+      const api=A.sheet({title:'Проверка накладной',left:'Назад',onBack:back,body:`<div class="hero"><div class="who">${text(s.name)}</div><div class="amount">№ ${text(i.invoice_no||i.num)}</div><div class="who">${text(A.fmtDate(i.doc_at.slice(0,10)))}</div></div>
         <div class="footer-note">По базе осталось ${text(money(i.base_open))}. Сумма самой накладной ${text(money(i.invoice_amount))}.
         Указывайте именно оставшийся долг после уже учтённых оплат и возвратов.</div><div class="list">
         ${field('Осталось по факту',`<input data-factual-actual inputmode="decimal" value="${text(i.actual??i.base_open)}" required>`)}
@@ -188,7 +236,7 @@
     }
     function confirmSupplier(check,s,back){
       if(s.unchecked>0)return A.toast(`Не проверено накладных: ${s.unchecked}`,true);
-      const api=A.sheet({title:'Завершить поставщика',left:'Закрыть',body:`<div class="hero"><div class="who">${text(s.name)}</div></div>
+      const api=A.sheet({title:'Завершить поставщика',left:'Назад',onBack:back,body:`<div class="hero"><div class="who">${text(s.name)}</div></div>
         <div class="footer-note">Остаток в базе со знаком: ${text(money(s.base))}. Подтверждённый долг по накладным: ${text(money(s.actual_invoices))}.
         Остаток вне накладных в базе: ${text(money(s.residual_base))}. Это может быть аванс или другое движение.</div><div class="list">
         ${field('Остаток вне накладных по факту, со знаком',`<input data-factual-residual inputmode="text" value="${text(s.residual_actual??s.residual_base)}">`)}</div>

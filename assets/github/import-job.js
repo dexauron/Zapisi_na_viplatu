@@ -62,10 +62,13 @@ class ImportJob{
  async step(id){
   const job=await this.load(id);
   if(['completed','rejected','needs_review'].includes(job.status))return job;
-  const operationId=job.ids[job.next],item=this.queue.load(operationId);
-  if(item.fingerprint!==job.fingerprints[job.next])throw P.error('INVALID_IMPORT_JOB');
+  const operationId=job.ids[job.next];let item;
+  try{item=this.queue.load(operationId);}catch(e){if(e.code!=='PENDING_NOT_FOUND')throw e;}
+  if(item&&item.fingerprint!==job.fingerprints[job.next])throw P.error('INVALID_IMPORT_JOB');
   // Проверяем результат ПЕРЕД повторной отправкой: сервер мог сохранить команду при обрыве.
-  const result=await this.queue.check(operationId,{retain:true});
+  // Даже при потере отдельного локального запроса остаются UUID/хеш в зашифрованном задании.
+  const result=item?await this.queue.check(operationId,{retain:true}):
+   await this.queue.readResult(operationId,job.fingerprints[job.next])||{status:'needs_review'};
   if(result.status==='confirmed'){
    job.next++;job.results.push(result.result.data??null);job.status=job.next===job.ids.length?'completed':'ready';
    // Сначала курсор задания, потом очистка запроса. При обрыве старый UUID остаётся проверяемым.

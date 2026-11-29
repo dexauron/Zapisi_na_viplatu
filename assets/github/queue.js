@@ -36,16 +36,20 @@ class Queue{
   if(!/^[a-f0-9-]{36}$/i.test(id))throw P.error('INVALID_OPERATION_ID');
   try{this.storage.removeItem(this.prefix+id);}catch{throw P.error('LOCAL_STORAGE_FAILED');}
  }
- async check(id,{retain=false}={}){
-  const item=this.load(id),audience=this.profile.id+'_'+id;
-  const envelope=await this.readReceipt(audience);
-  if(!envelope)return {id,status:this.now()-Date.parse(item.createdAt)>25*60*60*1000?'needs_review':'pending'};
+ async readResult(id,fingerprint){
+  if(!/^[a-f0-9-]{36}$/i.test(id)||typeof fingerprint!=='string')throw P.error('INVALID_RECEIPT');
+  const audience=this.profile.id+'_'+id,envelope=await this.readReceipt(audience);
+  if(!envelope)return null;
   const context={format:FORMAT,store:this.store,audience,revision:1};
   if(Object.keys(context).some(k=>envelope[k]!==context[k])||envelope.alg!=='AES-256-GCM')throw P.error('INVALID_RECEIPT');
   const entry=await P.openKey({v:1,iv:envelope.iv,data:envelope.ciphertext},this.profile.readKey,context);
-  if(entry.fingerprint!==item.fingerprint||typeof entry.result?.ok!=='boolean')throw P.error('INVALID_RECEIPT');
-  if(!retain)this.forget(id);
+  if(entry.fingerprint!==fingerprint||typeof entry.result?.ok!=='boolean')throw P.error('INVALID_RECEIPT');
   return {id,status:entry.result.ok?'confirmed':'rejected',result:entry.result};
+ }
+ async check(id,{retain=false}={}){
+  const item=this.load(id),result=await this.readResult(id,item.fingerprint);
+  if(!result)return {id,status:this.now()-Date.parse(item.createdAt)>25*60*60*1000?'needs_review':'pending'};
+  if(!retain)this.forget(id);return result;
  }
 }
 if(typeof module==='object'&&module.exports)module.exports={Queue};else root.SverkaGitQueue={Queue};

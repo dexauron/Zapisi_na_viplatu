@@ -65,3 +65,12 @@ test('Смена ключа или эпохи не открывает чужое
  }
  assert.equal(f.sent.length,0);
 });
+
+test('Потеря локального запроса при старом курсоре восстанавливается из прежнего ответа сервера',async()=>{
+ const f=await fixture(),job=await f.jobs.create(f.input);await f.jobs.advance(job.importId);await f.confirm(job.ids[0]);f.queue.forget(job.ids[0]);
+ const resumed=await new ImportJob(f.jobConfig).advance(job.importId);assert.equal(resumed.next,1);assert.equal(f.sent.length,1);
+});
+test('Если запрос и серверный ответ отсутствуют, новое действие не придумывается',async()=>{
+ const f=await fixture(),job=await f.jobs.create(f.input);f.queue.forget(job.ids[0]);
+ assert.equal((await f.jobs.advance(job.importId)).status,'needs_review');assert.equal(f.sent.length,0);
+});

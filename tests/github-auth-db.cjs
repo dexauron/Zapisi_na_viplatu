@@ -39,4 +39,4 @@ let phase='connect',checks=0;const ok=(v,m)=>{assert.ok(v,m);checks++;};
  ok(S.canonical(await B.exportDatabase(db))===S.canonical(business),'Рабочие строки и ссылки не изменились после восстановления Auth');
  ok((await db.query('select encrypted_password from auth.users where id=$1',[id])).rows[0].encrypted_password===passwordHash,'Исходный хеш пароля сохранился');
  console.log('GitHub Auth recovery PASS: '+checks+' checks; fictional data rolled back; live Auth sign-in not tested');
-})().catch(e=>{console.error('AUTH_RECOVERY_'+phase.toUpperCase().replaceAll('-','_')+': '+(/^[A-Z0-9_]{2,60}$/.test(e.code||'')?e.code:'AUTH_TEST_FAILED'));process.exitCode=1;}).finally(async()=>{await db.query('rollback').catch(()=>{});await db.end();});
+})().catch(e=>{console.error('AUTH_RECOVERY_'+phase.toUpperCase().replaceAll('-','_')+': '+(/^[A-Z0-9_]{2,60}$/.test(e.code||'')?e.code:'AUTH_TEST_FAILED'));if(e.code==='ERR_ASSERTION')console.error('ASSERT_CODES expected='+String(e.expected?.code||'none')+' actual='+String(e.actual?.code||'none'));process.exitCode=1;}).finally(async()=>{await db.query('rollback').catch(()=>{});await db.end();});

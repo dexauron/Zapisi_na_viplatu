@@ -20,3 +20,23 @@ test('Короткая фраза, несовпадающие ключи и пр
  await assert.rejects(V.lock({...profile,publicKey:(await P.identity()).publicKey},password,context.store),{code:'INVALID_PROFILE'});
  const e=await V.lock(profile,password,context.store);await assert.rejects(V.unlock({...e,iterations:999999999},password,context),{code:'INVALID_PROFILE_PACKAGE'});
 });
+
+test('Личный пакет совместим с проверенным форматом публикации и серверным чтением',async()=>{
+ const S=require('../assets/github/store.cjs'),{profile,context}=await fixture();
+ const e=await V.lock(profile,password,context.store);
+ const value=await S.open(e,password,{store:context.store,audience:profile.id,revision:profile.epoch});
+ assert.equal(value.id,profile.id);assert.equal(value.privateKey.d,profile.privateKey.d);
+ const fromWorker=await S.seal({id:profile.id,epoch:profile.epoch,privateKey:profile.privateKey,publicKey:profile.publicKey,readKey:profile.readKey},password,{store:context.store,audience:profile.id,revision:profile.epoch});
+ assert.equal((await V.unlock(fromWorker,password,context)).readKey,profile.readKey);
+});
+
+test('Предыдущий экспериментальный формат пакета открывается без замены ключей',async()=>{
+ const {webcrypto:C}=require('node:crypto'),{profile,context}=await fixture();
+ const c={format:'sverka-profile-v1',store:context.store,actor:profile.id,epoch:profile.epoch},salt=randomBytes(16),iv=randomBytes(12);
+ const material=await C.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveKey']);
+ const key=await C.subtle.deriveKey({name:'PBKDF2',salt,iterations:600000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['encrypt']);
+ const value={id:profile.id,epoch:profile.epoch,privateKey:profile.privateKey,publicKey:profile.publicKey,readKey:profile.readKey};
+ const bytes=await C.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(P.canonical(c))},key,new TextEncoder().encode(P.canonical(value)));
+ const envelope={...c,alg:'AES-256-GCM',kdf:'PBKDF2-SHA256',iterations:600000,salt:P.b64(salt),iv:P.b64(iv),ciphertext:P.b64(bytes)};
+ assert.equal((await V.unlock(envelope,password,context)).privateKey.d,profile.privateKey.d);
+});

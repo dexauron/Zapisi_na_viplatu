@@ -13,8 +13,11 @@ async function layout(db){
  for(const table of tables){
   const columns=(await db.query(`select a.attname as name,format_type(a.atttypid,a.atttypmod) as type,a.attgenerated as generated
    from pg_attribute a where a.attrelid=$1::regclass and a.attnum>0 and not a.attisdropped order by a.attnum`,['auth.'+q(table)])).rows;
-  const sequences=(await db.query(`select column_name as column,pg_get_serial_sequence($1,column_name) as name
-   from information_schema.columns where table_schema='auth' and table_name=$2 and pg_get_serial_sequence($1,column_name) is not null order by ordinal_position`,['auth.'+q(table),table])).rows;
+  const sequences=(await db.query(`select a.attname as column,format('%I.%I',n.nspname,c.relname) as name
+   from pg_attribute a join pg_depend d on d.refclassid='pg_class'::regclass and d.refobjid=a.attrelid and d.refobjsubid=a.attnum
+   and d.classid='pg_class'::regclass and d.objsubid=0 and d.deptype in ('a','i')
+   join pg_class c on c.oid=d.objid and c.relkind='S' join pg_namespace n on n.oid=c.relnamespace
+   where a.attrelid=$1::regclass and a.attnum>0 and not a.attisdropped order by a.attnum`,['auth.'+q(table)])).rows;
   spec.push({table,columns,sequences});
  }
  return spec;

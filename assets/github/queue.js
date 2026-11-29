@@ -16,6 +16,15 @@ class Queue{
   }catch(e){if(e.code)throw e;throw P.error('LOCAL_STORAGE_FAILED');}
  }
  save(item){try{this.storage.setItem(this.prefix+item.id,JSON.stringify(item));}catch{throw P.error('LOCAL_STORAGE_FAILED');}}
+ list(){
+  try{
+   if(!Number.isSafeInteger(this.storage.length)||this.storage.length<0||typeof this.storage.key!=='function')throw P.error('LOCAL_STORAGE_FAILED');
+   const ids=[];
+   for(let i=0;i<this.storage.length;i++){const key=this.storage.key(i);if(typeof key==='string'&&key.startsWith(this.prefix))ids.push(key.slice(this.prefix.length));}
+   return ids.map(id=>{const item=this.load(id);return {id:item.id,createdAt:item.createdAt,status:this.now()-Date.parse(item.createdAt)>25*60*60*1000?'needs_review':'pending'};})
+    .sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.id.localeCompare(b.id));
+  }catch(e){if(e.code)throw e;throw P.error('LOCAL_STORAGE_FAILED');}
+ }
  async prepare(operation){
   const body={format:P.FORMAT,store:this.store,actor:this.profile.id,epoch:this.profile.epoch,operationId:globalThis.crypto.randomUUID(),issuedAt:new Date(this.now()).toISOString(),operation};
   const signed=await P.sign(body,this.profile.privateKey),envelope=await P.pack(signed,this.brokerPublicKey,this.store);

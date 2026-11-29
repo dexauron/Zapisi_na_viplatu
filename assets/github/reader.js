@@ -39,7 +39,7 @@ class Reader{
     if(c.audience!==audience||c.path!=='data/v1/views/'+audience+'.enc'||!Number.isSafeInteger(c.revision)||c.revision<1)throw P.error('INVALID_VIEW');
    }
   }
-  this.current={head,view,generation};return {head,revision:this.revision,bootstrap:clone(view.bootstrap)};
+  this.current={head,view,generation};return {head,revision:this.revision,bootstrap:clone(view.bootstrap),identity:view.identity?clone(view.identity):null};
  }
  async table(name){
   const current=this.current;if(!current)throw P.error('VIEW_NOT_READY');

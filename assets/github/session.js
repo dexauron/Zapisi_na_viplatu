@@ -7,6 +7,15 @@ const P=node?require('./protocol.js'):root.SverkaGitProtocol;
 const V=node?require('./vault.js'):root.SverkaGitVault;
 const Reader=(node?require('./reader.js'):root.SverkaGitReader).Reader;
 const clone=x=>JSON.parse(JSON.stringify(x));
+const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+function identity(view){
+ // Совместимость прежних наборов сотрудников. ID ключа не используется как user.id.
+ const value=view.identity??(view.bootstrap?.me?{kind:'staff',user:{id:view.bootstrap.me.user_id}}:null);
+ if(!value||!['staff','rep'].includes(value.kind)||!UUID.test(value.user?.id||''))throw P.error('INVALID_SESSION_IDENTITY');
+ if(value.kind==='staff'&&(view.bootstrap?.me?.user_id!==value.user.id||view.bootstrap.me.active!==true))throw P.error('ACCESS_DENIED');
+ if(value.user.email!==undefined&&value.user.email!==null&&(typeof value.user.email!=='string'||value.user.email.length>254))throw P.error('INVALID_SESSION_IDENTITY');
+ return {kind:value.kind,user:{id:value.user.id,...(value.user.email?{email:value.user.email}:{})}};
+}
 async function loginPath(store,login){
  if(!/^[a-zA-Z0-9_-]{1,80}$/.test(store||'')||typeof login!=='string'||!login.trim()||login.length>254)throw P.error('INVALID_LOGIN');
  const hash=await P.hash({purpose:'sverka-login-v1',store,login:login.trim().toLowerCase()});
@@ -20,7 +29,7 @@ class Session{
  }
  onChange(listener){if(typeof listener!=='function')throw P.error('INVALID_SESSION_CONFIG');this.listeners.add(listener);return ()=>this.listeners.delete(listener);}
  emit(event){for(const listener of this.listeners){try{listener(event,this.info());}catch{}}}
- info(){const c=this.current;if(!c||this.now()>=c.expiresAt)return null;return {user:{id:c.profile.id},expiresAt:c.expiresAt,epoch:c.profile.epoch};}
+ info(){const c=this.current;if(!c||this.now()>=c.expiresAt)return null;return {user:clone(c.identity.user),actor:c.profile.id,expiresAt:c.expiresAt,epoch:c.profile.epoch};}
  signOut(){const old=this.current;this.generation++;this.current=null;old?.reader.close();if(old)this.emit('SIGNED_OUT');}
  async signIn(login,password){
   this.signOut();const generation=this.generation;let reader;
@@ -35,7 +44,7 @@ class Session{
    const view=await reader.refresh();reader.head=this.head;
    if(generation!==this.generation)throw P.error('SESSION_CHANGED');
    if(!view.bootstrap)throw P.error('ACCESS_DENIED');
-   this.current={profile,reader,bootstrap:view.bootstrap,expiresAt:this.now()+this.lifetimeMs};
+   this.current={profile,reader,identity:identity(view),bootstrap:view.bootstrap,expiresAt:this.now()+this.lifetimeMs,work:Promise.resolve()};
    this.emit('SIGNED_IN');if(generation!==this.generation)throw P.error('SESSION_CHANGED');
    return {...this.info(),bootstrap:clone(view.bootstrap)};
   }catch(e){reader?.close();throw e;}
@@ -45,20 +54,36 @@ class Session{
   if(this.now()>=this.current.expiresAt){this.signOut();throw P.error('SESSION_EXPIRED');}
   return this.current;
  }
- async refresh(){
+ // Чтение одного набора завершается до следующего refresh. Очередь принадлежит
+ // конкретной сессии: зависший старый запрос не блокирует новую учётную запись.
+ readWork(run){
   const c=this.require(),generation=this.generation;
+  const check=()=>{if(generation!==this.generation||c!==this.current)throw P.error('SESSION_CHANGED');this.require();};
+  const next=c.work.then(async()=>{check();const value=await run(c);check();return value;});
+  c.work=next.catch(()=>{});return next;
+ }
+ async refreshCurrent(c){
   try{
    const view=await c.reader.refresh();
-   if(generation!==this.generation||c!==this.current)throw P.error('SESSION_CHANGED');
-   this.require();c.bootstrap=view.bootstrap;return clone(view.bootstrap);
-  }catch(e){if(generation===this.generation)this.signOut();throw e;}
+   if(c!==this.current)throw P.error('SESSION_CHANGED');this.require();
+   const nextIdentity=identity(view);
+   if(nextIdentity.user.id!==c.identity.user.id||nextIdentity.kind!==c.identity.kind)throw P.error('SESSION_IDENTITY_CHANGED');
+   c.identity=nextIdentity;c.bootstrap=view.bootstrap;return view;
+  }catch(e){if(c===this.current)this.signOut();throw e;}
  }
- async table(name){
-  const c=this.require(),generation=this.generation;await this.refresh();
-  const rows=await c.reader.table(name);
-  if(generation!==this.generation||c!==this.current)throw P.error('SESSION_CHANGED');
-  this.require();return rows;
+ async refresh(){return this.readWork(async c=>clone((await this.refreshCurrent(c)).bootstrap));}
+ async snapshot(names=[]){
+  if(!Array.isArray(names)||names.length>20||new Set(names).size!==names.length||names.some(n=>typeof n!=='string'||!/^[a-z_][a-z0-9_]{0,62}$/.test(n)))throw P.error('INVALID_TABLES');
+  return this.readWork(async c=>{
+   const view=await this.refreshCurrent(c);
+   try{
+    const entries=await Promise.all(names.map(async name=>[name,await c.reader.table(name)]));
+    return {head:view.head,revision:view.revision,identity:clone(c.identity),bootstrap:clone(view.bootstrap),tables:Object.fromEntries(entries)};
+   }catch(e){if(c===this.current)this.signOut();throw e;}
+  });
  }
+ async table(name){return (await this.snapshot([name])).tables[name];}
+
 }
 const api={Session,loginPath};
 if(node)module.exports=api;else root.SverkaGitSession=api;

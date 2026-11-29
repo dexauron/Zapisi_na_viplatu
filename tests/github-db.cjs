@@ -73,11 +73,13 @@ let checks=0;const ok=(x,m)=>{assert.ok(x,m);checks++;};
  await run(profiles.admin,rpc('delete_docs',{p_from:'1900-01-01',p_to:'1900-01-01',p_kinds:['in']}));checks++;
 
  const {materialize}=require('../scripts/github/views.cjs');
- const viewProfiles=Object.fromEntries(Object.entries(profiles).map(([kind,p])=>{const id=p.userId||randomUUID();return [kind,{...p,id,epoch:1,readKey:randomBytes(32).toString('base64')}];}));
+ const viewProfiles=Object.fromEntries(Object.entries(profiles).map(([kind,p])=>{const id=randomUUID();return [kind,{...p,id,epoch:1,readKey:randomBytes(32).toString('base64')}];}));
  const visible=await materialize(db,{store:'test-views',profiles:viewProfiles});
  const S=require('../assets/github/store.cjs');
  async function readView(p,v=visible){const m=v.views[p.id];return S.openKey(v.files.find(f=>f.path===m.path).envelope,p.readKey,{store:'test-views',audience:p.id,revision:m.revision});}
  const staffView=await readView(viewProfiles.employee),repView=await readView(viewProfiles.rep);
+ ok(staffView.identity.user.id===profiles.employee.userId&&staffView.identity.user.id!==viewProfiles.employee.id&&staffView.identity.kind==='staff','Личный набор сохраняет UUID сотрудника отдельно от ключа');
+ ok(repView.identity.user.id===profiles.rep.userId&&repView.identity.kind==='rep','Личный кабинет сохраняет UUID учётки торгового');
  ok(!staffView.revoked&&!staffView.tables.payouts&&!staffView.tables.docs&&!staffView.tables.rep_access,'Набор сотрудника не содержит финансовой базы');
  ok(repView.bootstrap.rep.full_name==='Тест GitHub обработчика'&&!Object.keys(repView.tables).length,'Торговый получает только данные своего кабинета');
  const adminView=await readView(viewProfiles.admin),chunk=Object.values(adminView.chunks).find(c=>!c.empty);

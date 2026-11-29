@@ -40,3 +40,35 @@ test('Опоздавший ответ входа после выхода не о
  while(!resolve)await new Promise(r=>setImmediate(r));
  f.session.signOut();resolve('a'.repeat(40));await assert.rejects(pending,{code:'SESSION_CHANGED'});assert.equal(f.session.info(),null);
 });
+
+test('UUID сотрудника сохраняется, даже если ID пакета ключей другой',async()=>{
+ const f=await fixture(),userId=randomUUID();
+ await f.publish({...f.view,bootstrap:{me:{user_id:userId,active:true,role:'employee'}},identity:{kind:'staff',user:{id:userId,email:'fixture@staff.test'}}});
+ const result=await f.session.signIn('fixture@staff.test',password);
+ assert.equal(result.user.id,userId);assert.equal(result.actor,f.profile.id);assert.notEqual(result.user.id,result.actor);
+ const before=f.session.info();before.user.id='changed';assert.equal(f.session.info().user.id,userId);
+ await f.publish({...f.view,bootstrap:{me:{user_id:randomUUID(),active:true}},identity:{kind:'staff',user:{id:userId}}},2);
+ await assert.rejects(f.session.refresh(),{code:'ACCESS_DENIED'});assert.equal(f.session.info(),null);
+});
+test('Одновременные обновления не закрывают сессию и не сбрасывают набор друг друга',async()=>{
+ const f=await fixture();await f.session.signIn('fixture@staff.test',password);
+ const rows=await Promise.all([f.session.refresh(),f.session.refresh(),f.session.snapshot([])]);
+ assert.equal(rows[0].me.user_id,f.profile.id);assert.equal(rows[1].me.user_id,f.profile.id);assert.equal(rows[2].head,'a'.repeat(40));assert.ok(f.session.info());
+});
+test('Пакет таблиц читается из одного SHA; следующий refresh ждёт окончания чтения',async()=>{
+ const f=await fixture(),table='orders',tables={orders:Array.from({length:16},(_,i)=>'orders_'+i)},chunks={};
+ for(let i=0;i<16;i++)chunks['orders_'+i]={empty:true,hash:'fixture'};
+ const audience=f.profile.id+'_orders_0',path='data/v1/views/'+audience+'.enc';chunks.orders_0={path,audience,revision:1,hash:'fixture'};
+ f.files.set(path,await S.sealKey(['{"id":"fixture","amount":"123.45"}'],f.profile.readKey,{store:f.config.store,audience,revision:1}));
+ await f.publish({...f.view,tables,chunks});await f.session.signIn('fixture@staff.test',password);
+ let release,started;const entered=new Promise(r=>started=r),original=f.session.current.reader.read;
+ f.session.current.reader.read=async(p,h)=>{if(p===path){started();await new Promise(r=>release=r);}return original(p,h);};
+ const pending=f.session.snapshot([table]);await entered;const refresh=f.session.refresh();release();
+ const result=await pending;assert.equal(result.tables.orders[0].amount,'123.45');assert.equal(result.head,'a'.repeat(40));await refresh;assert.ok(f.session.info());
+});
+test('Выход закрывает ожидающие чтения, старый ответ не выдаётся новой учётке',async()=>{
+ const f=await fixture();await f.session.signIn('fixture@staff.test',password);
+ let release,started;const entered=new Promise(r=>started=r);f.session.current.reader.head=()=>{started();return new Promise(r=>release=r);};
+ const first=f.session.refresh(),second=f.session.refresh();await entered;f.session.signOut();
+ const failures=Promise.all([assert.rejects(first,{code:'VIEW_SUPERSEDED'}),assert.rejects(second,{code:'SESSION_CHANGED'})]);release('a'.repeat(40));await failures;assert.equal(f.session.info(),null);
+});

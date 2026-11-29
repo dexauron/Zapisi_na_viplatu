@@ -4,8 +4,7 @@ const assert=require('node:assert/strict'),{randomUUID,randomBytes}=require('nod
 if(process.env.DB_URL){const u=new URL(process.env.DB_URL);if(!['postgres:','postgresql:'].includes(u.protocol)||!['127.0.0.1','localhost','[::1]'].includes(u.hostname)||!['54322','55432'].includes(u.port)||u.pathname!=='/postgres'||u.search||u.hash)throw new Error('LOCAL_TEST_DATABASE_REQUIRED');}
 const {Client}=require(process.env.PG_MODULE||'pg'),A=require('../scripts/github/auth-recovery.cjs'),S=require('../assets/github/store.cjs'),B=require('../scripts/github/snapshot.cjs');
 const db=new Client(process.env.DB_URL?{connectionString:process.env.DB_URL}:{host:'127.0.0.1',port:55432,user:'postgres',password:'local-test-only',database:'postgres'});
-let phase='connect',checks=0,lastRecoveryQuery='';
-const query=db.query.bind(db);db.query=(sql,...args)=>{if(phase==='schema-guard')lastRecoveryQuery=String(sql);return query(sql,...args);};const ok=(v,m)=>{assert.ok(v,m);checks++;};
+let phase='connect',checks=0;const ok=(v,m)=>{assert.ok(v,m);checks++;};
 (async()=>{
  await db.connect();await db.query('begin isolation level serializable');
  phase='fixtures';
@@ -40,4 +39,4 @@ const query=db.query.bind(db);db.query=(sql,...args)=>{if(phase==='schema-guard'
  ok(S.canonical(await B.exportDatabase(db))===S.canonical(business),'Рабочие строки и ссылки не изменились после восстановления Auth');
  ok((await db.query('select encrypted_password from auth.users where id=$1',[id])).rows[0].encrypted_password===passwordHash,'Исходный хеш пароля сохранился');
  console.log('GitHub Auth recovery PASS: '+checks+' checks; fictional data rolled back; live Auth sign-in not tested');
-})().catch(e=>{console.error('AUTH_RECOVERY_'+phase.toUpperCase().replaceAll('-','_')+': '+(/^[A-Z0-9_]{2,60}$/.test(e.code||'')?e.code:'AUTH_TEST_FAILED'));if(e.code==='ERR_ASSERTION')console.error('ASSERT_CODES expected='+String(e.expected?.code||'none')+' actual='+String(e.actual?.code||'none'));if(phase==='schema-guard'&&e.actual?.code==='42703')console.error('SCHEMA_QUERY '+lastRecoveryQuery.replaceAll(/'[^']*'/g,"'?'<literal>").replaceAll(/\s+/g,' ')+' POSITION '+String(e.actual.position||'none')); process.exitCode=1;}).finally(async()=>{await db.query('rollback').catch(()=>{});await db.end();});
+})().catch(e=>{console.error('AUTH_RECOVERY_'+phase.toUpperCase().replaceAll('-','_')+': '+(/^[A-Z0-9_]{2,60}$/.test(e.code||'')?e.code:'AUTH_TEST_FAILED'));if(e.code==='ERR_ASSERTION')console.error('ASSERT_CODES expected='+String(e.expected?.code||'none')+' actual='+String(e.actual?.code||'none'));process.exitCode=1;}).finally(async()=>{await db.query('rollback').catch(()=>{});await db.end();});

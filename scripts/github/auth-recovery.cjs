@@ -46,10 +46,16 @@ async function open(envelope,{store,key}){
  if(snapshot?.format!==FORMAT)throw P.error('INVALID_AUTH_ARCHIVE');return snapshot;
 }
 async function restore(db,snapshot){
+ const target=db.connectionParameters;
+ if(!target||!['127.0.0.1','localhost','::1'].includes(target.host)||![54322,55432].includes(Number(target.port))||target.database!=='postgres')throw P.error('LOCAL_RECOVERY_DATABASE_REQUIRED');
  const gate=(await db.query("select current_setting('sverka.github_ephemeral',true) as ephemeral,current_setting('sverka.auth_recovery',true) as recovery")).rows[0];
  if(gate.ephemeral!=='yes'||gate.recovery!=='yes')throw P.error('AUTH_RESTORE_REQUIRES_RECOVERY_DATABASE');
  const isolation=(await db.query('show transaction_isolation')).rows[0].transaction_isolation;
  if(!['serializable','repeatable read'].includes(isolation))throw P.error('SNAPSHOT_NEEDS_TRANSACTION');
+ // Даже с default_transaction_isolation=serializable нужен один явный BEGIN.
+ const xid1=(await db.query('select pg_current_xact_id()::text as xid')).rows[0].xid;
+ const xid2=(await db.query('select pg_current_xact_id()::text as xid')).rows[0].xid;
+ if(xid1!==xid2)throw P.error('RECOVERY_NEEDS_EXPLICIT_TRANSACTION');
  const spec=await layout(db);
  if(snapshot?.format!==FORMAT||S.canonical(spec)!==S.canonical(snapshot.spec)||S.canonical(Object.keys(snapshot.tables).sort())!==S.canonical(spec.map(s=>s.table).sort()))throw P.error('AUTH_SCHEMA_MISMATCH');
  const sequenceNames=spec.flatMap(s=>s.sequences.map(x=>x.name)).sort();

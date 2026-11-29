@@ -8,13 +8,20 @@ async function materialize(db,{store,profiles,previous={}}){
  const files=[],views={};
  for(const profile of Object.values(profiles)){
   if(!/^[a-f0-9-]{36}$/i.test(profile.id))throw P.error('INVALID_PROFILE');
-  const old=previous[profile.id],parts={},tables={};let bootstrap,revoked=!profile.active;
+  const old=previous[profile.id],parts={},tables={};let bootstrap,identity=null,revoked=!profile.active;
   await db.query('savepoint read_view');
   try{
    if(!revoked){
     const role=await actorContext(db,profile);await db.query('reset role');
     const name=profile.kind==='staff'?'app_bootstrap':profile.kind==='rep'?'my_rep_data':profile.kind==='link'?'get_rep_data':'get_payout_schedule';
     bootstrap=await execute(db,profile,{type:'rpc',name});await db.query('reset role');
+    // Идентификатор подписанта отличается от UUID существующей учётной записи.
+    // Пользовательская привязка берётся только из проверенного серверного профиля.
+    identity={kind:profile.kind,user:null};
+    if(['staff','rep'].includes(profile.kind)){
+     const user=(await db.query('select id::text,email from auth.users where id=$1',[profile.userId])).rows[0];
+     if(!user)throw P.error('ACCESS_DENIED');identity.user=user;
+    }
     if(profile.kind==='staff'){
      await actorContext(db,profile);
      for(const [table,roles]of Object.entries(TABLES)){
@@ -35,7 +42,7 @@ async function materialize(db,{store,profiles,previous={}}){
    await db.query('rollback to savepoint read_view');await db.query('reset role');await db.query('release savepoint read_view');
    if(!['ACCESS_DENIED','42501'].includes(e.code))throw e;revoked=true;bootstrap=null;
   }
-  if(revoked){for(const k of Object.keys(parts))delete parts[k];for(const k of Object.keys(tables))delete tables[k];bootstrap=null;}
+  if(revoked){for(const k of Object.keys(parts))delete parts[k];for(const k of Object.keys(tables))delete tables[k];bootstrap=null;identity=null;}
   const chunks={};
   for(const [id,data]of Object.entries(parts)){
    const digest=hash(profile.readKey,data),prior=old?.chunks?.[id];
@@ -45,7 +52,7 @@ async function materialize(db,{store,profiles,previous={}}){
    chunks[id]={path,audience,revision,hash:digest};
    files.push({path,envelope:await S.sealKey(data,profile.readKey,{store,audience,revision})});
   }
-  const data={actor:profile.id,epoch:profile.epoch,revoked,bootstrap:bootstrap??null,tables,chunks},digest=hash(profile.readKey,data);
+  const data={actor:profile.id,epoch:profile.epoch,revoked,identity,bootstrap:bootstrap??null,tables,chunks},digest=hash(profile.readKey,data);
   if(old?.hash===digest&&old.epoch===profile.epoch){views[profile.id]=old;continue;}
   const revision=(old?.revision||0)+1,path='data/v1/views/'+profile.id+'.enc';
   views[profile.id]={path,revision,epoch:profile.epoch,hash:digest,chunks};

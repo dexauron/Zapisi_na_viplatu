@@ -32,7 +32,11 @@ class Queue{
   if(!Number.isSafeInteger(issue)||issue<1)throw Object.assign(P.error('QUEUE_SEND_UNKNOWN'),{operationId:id});
   this.save({...item,issue});return {id,status:'pending'};
  }
- async check(id){
+ forget(id){
+  if(!/^[a-f0-9-]{36}$/i.test(id))throw P.error('INVALID_OPERATION_ID');
+  try{this.storage.removeItem(this.prefix+id);}catch{throw P.error('LOCAL_STORAGE_FAILED');}
+ }
+ async check(id,{retain=false}={}){
   const item=this.load(id),audience=this.profile.id+'_'+id;
   const envelope=await this.readReceipt(audience);
   if(!envelope)return {id,status:this.now()-Date.parse(item.createdAt)>25*60*60*1000?'needs_review':'pending'};
@@ -40,7 +44,7 @@ class Queue{
   if(Object.keys(context).some(k=>envelope[k]!==context[k])||envelope.alg!=='AES-256-GCM')throw P.error('INVALID_RECEIPT');
   const entry=await P.openKey({v:1,iv:envelope.iv,data:envelope.ciphertext},this.profile.readKey,context);
   if(entry.fingerprint!==item.fingerprint||typeof entry.result?.ok!=='boolean')throw P.error('INVALID_RECEIPT');
-  try{this.storage.removeItem(this.prefix+id);}catch{throw P.error('LOCAL_STORAGE_FAILED');}
+  if(!retain)this.forget(id);
   return {id,status:entry.result.ok?'confirmed':'rejected',result:entry.result};
  }
 }

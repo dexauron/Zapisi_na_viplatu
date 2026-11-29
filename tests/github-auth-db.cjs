@@ -25,11 +25,14 @@ let phase='connect',checks=0;const ok=(v,m)=>{assert.ok(v,m);checks++;};
  await db.query("select set_config('sverka.github_ephemeral','yes',true)");
  phase='business-restore';
  await B.restoreDatabase(db,business);
+ phase='password-projection';
  ok((await db.query('select encrypted_password from auth.users where id=$1',[id])).rows[0].encrypted_password!==passwordHash,'Обычный рабочий снимок не восстанавливает поле пароля Auth');
+ phase='recovery-gate';
  await assert.rejects(A.restore(db,decoded),{code:'AUTH_RESTORE_REQUIRES_RECOVERY_DATABASE'});checks++;
  await db.query("select set_config('sverka.auth_recovery','yes',true)");
+ phase='schema-guard';
  await assert.rejects(A.restore(db,{...decoded,spec:[]}),{code:'AUTH_SCHEMA_MISMATCH'});checks++;
- if(decoded.tables.schema_migrations){const different=structuredClone(decoded);different.tables.schema_migrations=[];await assert.rejects(A.restore(db,different),{code:'AUTH_SERVICE_VERSION_MISMATCH'});checks++;}
+ if(decoded.tables.schema_migrations){phase='service-version-guard';const different=structuredClone(decoded);different.tables.schema_migrations=[...different.tables.schema_migrations,JSON.stringify({version:'99999999999999'})];await assert.rejects(A.restore(db,different),{code:'AUTH_SERVICE_VERSION_MISMATCH'});checks++;}
  phase='auth-restore';
  await A.restore(db,decoded);checks++;
  ok(S.canonical(await A.capture(db))===S.canonical(source),'Полный Auth восстановлен побайтово, включая счётчики и служебные данные');

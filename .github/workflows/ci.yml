@@ -73,9 +73,13 @@ jobs:
       - name: Подписанные команды и восстановление шифрованной базы
         env:
           DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
-        run: |
-          node tests/github-db.cjs
-          node tests/github-auth-db.cjs
+        run: node tests/github-db.cjs
+      # Полное восстановление Auth — отдельная административная процедура копии,
+      # а не расширение прав обычного обработчика.
+      - name: Полная копия Auth на одноразовой административной БД
+        env:
+          DB_URL: postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres
+        run: node tests/github-auth-db.cjs
 
   functions:
     name: Серверные функции — типы и линтер

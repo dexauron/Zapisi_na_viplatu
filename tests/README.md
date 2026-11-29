@@ -20,4 +20,4 @@
 
 
 
-Проверки продолжения GitHub-переноса: `node --test tests/github-import-job.test.cjs tests/github-session.test.cjs tests/github-vault.test.cjs`. В том же локальном окружении Supabase, где запускается `github-db.cjs`, выполнить `node tests/github-auth-db.cjs`: только 127.0.0.1/localhost и порты 54322/55432, данные вымышлены, транзакция откатывается. Проверка Auth не подключается к рабочему проекту и не проверяет реальный вход GoTrue. Поля паролей/токенов в логи не выводятся.
+Проверки продолжения GitHub-переноса: `node --test tests/github-import-job.test.cjs tests/github-session.test.cjs tests/github-vault.test.cjs`. В том же локальном окружении Supabase, где запускается `github-db.cjs`, выполнить `node tests/github-auth-db.cjs`: только 127.0.0.1/localhost и порты 54322/55432, данные вымышлены, транзакция откатывается. Для полного восстановления Auth нужны существующие административные права тестовой БД; в CI только этот тест использует локального supabase_admin, обычный обработчик остаётся postgres. Проверка Auth не подключается к рабочему проекту и не проверяет реальный вход GoTrue. Поля паролей/токенов в логи не выводятся.

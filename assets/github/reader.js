@@ -32,8 +32,16 @@ class Reader{
  async refresh(){
   const generation=++this.generation;
   // При ошибке обновления прежний набор не выдаётся за проверенное актуальное состояние.
-  this.current=null;this.tables.clear();this.rawTables.clear();
-  const head=await this.head();if(!SHA.test(head))throw P.error('INVALID_HEAD');
+  const previous=this.current;this.current=null;
+  let head;try{head=await this.head();if(!SHA.test(head))throw P.error('INVALID_HEAD');}
+  catch(e){if(generation===this.generation){this.tables.clear();this.rawTables.clear();}throw e;}
+  if(generation!==this.generation)throw P.error('VIEW_SUPERSEDED');
+  // SHA проверен заново: тот же коммит означает тот же уже проверенный набор.
+  if(previous?.head===head){
+   this.current={...previous,generation};
+   return {head,revision:this.revision,bootstrap:clone(previous.view.bootstrap),identity:previous.view.identity?clone(previous.view.identity):null};
+  }
+  this.tables.clear();this.rawTables.clear();
   const envelope=await this.read('data/v1/views/'+this.profile.id+'.enc',head);
   const view=await this.open(envelope,this.profile.id,envelope?.revision);
   if(generation!==this.generation)throw P.error('VIEW_SUPERSEDED');

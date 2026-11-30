@@ -51,67 +51,72 @@ class Client{
   if(!anon){
    setInterval(()=>this.monitor(),6000);window.addEventListener('online',()=>this.monitor());
    window.addEventListener('storage',event=>{
-    if(event.key!==this.storageKey||!this.session.current)return;
+    if(event.key!==this.storageKey)return;
     let saved;try{saved=JSON.parse(event.newValue);}catch{}
-    if(saved?.user?.id===this.session.info()?.user?.id&&saved?.sealed?.actor===this.session.current.profile.id)return;
-    this.session.signOut();this.transport.token=null;this.worker?.terminate();this.worker=null;
+    if(this.session.current&&saved?.user?.id===this.session.info()?.user?.id&&saved?.sealed?.actor===this.session.current.profile.id)return;
+    this.generation++;this.resuming=null;this.session.signOut();this.transport.token=null;this.worker?.terminate();this.worker=null;
     for(const job of this.pendingRequests.values())job.reject(P.error('SESSION_CHANGED'));this.pendingRequests.clear();this.status('');
    });
   }
  }
  from(table){return new Query(this,{type:'table',table,action:'select'});}
  rpc(name,args={}){return new Query(this,{type:'rpc',name,args:clone(args)});}
- async configure(){
+ checkAuth(generation,current){
+  if(generation!==this.generation||(current&&this.session.current!==current))throw P.error('SESSION_CHANGED');
+ }
+ async configure(generation=this.generation){
   const c=this.session.require(),audience=c.profile.id+'_transport',head=await this.transport.head();
   const e=await this.transport.read('data/v1/views/'+audience+'.enc',head);
   const context={format:'sverka.github.key.v1',store:this.store,audience,revision:1};
   if(Object.keys(context).some(k=>e[k]!==context[k])||e.alg!=='AES-256-GCM')throw P.error('INVALID_TRANSPORT');
   const t=await P.openKey({v:1,iv:e.iv,data:e.ciphertext},c.profile.readKey,context);
+  this.checkAuth(generation,c);
   if(!t.brokerPublicKey)throw P.error('INBOX_NOT_CONFIGURED');
   this.transport.token=t.queueToken||null;this.brokerPublicKey=t.brokerPublicKey;
  }
- async persist(){
+ async persist(generation=this.generation){
   const info=this.session.info(),c=this.session.require();
   const sealed=await this.storage.sealSession(c.profile);
+  this.checkAuth(generation,c);
   const record={format:'sverka.github.session.v1',user:info.user,sealed,expiresAt:Date.now()+14*86400000};
   const old=localStorage.getItem(this.storageKey);
   if(old){try{if(JSON.parse(old).format!==record.format&&!localStorage.getItem(this.storageKey+':supabase-before-github'))localStorage.setItem(this.storageKey+':supabase-before-github',old);}catch{}}
   localStorage.setItem(this.storageKey,JSON.stringify(record));
  }
  async signIn({email,password}){
+  const generation=++this.generation;this.resuming=null;
   try{
-   await this.session.signIn(email,password);await this.configure();await this.persist();this.monitor();
+   await this.session.signIn(email,password);this.checkAuth(generation);await this.configure(generation);this.checkAuth(generation);await this.persist(generation);this.checkAuth(generation);this.monitor();
    return {data:{session:this.publicSession()},error:null};
-  }catch(e){this.session.signOut();const error=human(e);if(['PROFILE_UNLOCK_FAILED','GITHUB_404'].includes(e.code))error.code='invalid_credentials';return {data:{session:null},error};}
+  }catch(e){if(generation===this.generation)this.session.signOut();const error=human(e);if(['PROFILE_UNLOCK_FAILED','GITHUB_404'].includes(e.code))error.code='invalid_credentials';return {data:{session:null},error};}
  }
  publicSession(){const info=this.session.info();return info?{user:info.user,access_token:'github:'+info.actor}:null;}
  async getSession(){
   if(this.publicSession())return {data:{session:this.publicSession()},error:null};
   if(this.anon)return {data:{session:null},error:null};
   if(this.resuming)return this.resuming;
+  const generation=this.generation;
   const task=(async()=>{
    try{
     const text=localStorage.getItem(this.storageKey)||(this.config.GITHUB_PREVIEW&&this.legacyStorageKey?localStorage.getItem(this.legacyStorageKey):null);if(!text)return {data:{session:null},error:null};
     const saved=JSON.parse(text);
     if(saved.format==='sverka.github.session.v1'){
      if(saved.expiresAt<Date.now())throw P.error('SESSION_EXPIRED');
-     const profile=await this.storage.openSession(saved.sealed);await this.session.resume(profile);
+     const profile=await this.storage.openSession(saved.sealed);this.checkAuth(generation);await this.session.resume(profile);this.checkAuth(generation);
      if(this.session.info()?.user?.id!==saved.user?.id)throw P.error('SESSION_CHANGED');
     }else if(saved.refresh_token&&saved.user?.id){
-     await this.session.access('refresh',saved.refresh_token);
+     await this.session.access('refresh',saved.refresh_token);this.checkAuth(generation);
      if(this.session.info()?.user?.id!==saved.user.id)throw P.error('SESSION_CHANGED');
     }else return {data:{session:null},error:null};
-    await this.configure();await this.persist();this.monitor();return {data:{session:this.publicSession()},error:null};
-   }catch(e){this.session.signOut();return {data:{session:null},error:human(e)};}
+    this.checkAuth(generation);await this.configure(generation);this.checkAuth(generation);await this.persist(generation);this.checkAuth(generation);this.monitor();return {data:{session:this.publicSession()},error:null};
+   }catch(e){if(generation===this.generation)this.session.signOut();return {data:{session:null},error:human(e)};}
   })();this.resuming=task;
   try{return await task;}finally{if(this.resuming===task)this.resuming=null;}
  }
  async signOut(){
-  const current=this.session.current;this.generation++;this.session.signOut();this.transport.token=null;
-  localStorage.removeItem(this.storageKey);
-  if(current)await this.storage.remove('keys',current.profile.id).catch(()=>{});
+  const current=this.session.current;this.generation++;this.resuming=null;localStorage.removeItem(this.storageKey);this.session.signOut();this.transport.token=null;
   this.worker?.terminate();this.worker=null;for(const value of this.pendingRequests.values())value.reject(P.error('SESSION_CHANGED'));this.pendingRequests.clear();
-  this.status('');return {error:null};
+  this.status('');if(current)await this.storage.remove('keys',current.profile.id).catch(()=>{});return {error:null};
  }
  async ensure(){
   if(!this.session.info()){const result=await this.getSession();if(result.error)throw result.error;}
@@ -197,10 +202,13 @@ class Client{
   try{return await task;}finally{this.waits.delete(id);}
  }
  async mutate(operation,current){
+  const generation=this.generation;this.checkAuth(generation,current);
   if(this.config.GITHUB_PREVIEW)throw P.error('PREVIEW_READ_ONLY');
   const fingerprint=await P.hash(operation),key='sverka-github-request:'+this.store+':'+current.profile.id+':'+fingerprint;
+  this.checkAuth(generation,current);
   if(this.activeWork.has(key))return this.activeWork.get(key);
   const execute=async()=>{
+   this.checkAuth(generation,current);
    if(!this.transport.token)throw P.error('INBOX_NOT_CONFIGURED');
    let request;
    const context={format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint};
@@ -217,7 +225,8 @@ class Client{
     }else request={parts:[],final:null,operation,done:0};
     localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
    }
-   if(request.status==='rejected')throw request.error;
+   this.checkAuth(generation,current);
+   if(request.status==='rejected'){await this.clearRejected(key,request);throw request.error;}
    const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
    return this.finishRequest(key,fingerprint,request,current,save);
   };
@@ -225,20 +234,30 @@ class Client{
   try{return await work;}finally{this.activeWork.delete(key);if(!this.activeWork.size)this.status('');}
  }
  async finishRequest(key,fingerprint,request,current,save){
+  const generation=this.generation;this.checkAuth(generation,current);
   if(request.status==='confirmed'){this.completed.set(key,request.final);return request.result;}
   // Части публикуются заранее; бизнес-операция ожидает подтверждения каждой части.
-  for(let i=request.done;i<request.parts.length;i++)await this.provider.dispatch(request.parts[i]);
+  for(let i=request.done;i<request.parts.length;i++){this.checkAuth(generation,current);await this.provider.dispatch(request.parts[i]);}
   for(let i=request.done;i<request.parts.length;i++){
-   await this.wait(request.parts[i],current);request.done=i+1;await save();
+   await this.wait(request.parts[i],current);this.checkAuth(generation,current);request.done=i+1;await save();
    try{await this.provider.acknowledge(request.parts[i]);}catch{}
   }
+  this.checkAuth(generation,current);
   if(!request.final){request.final=(await this.provider.prepare(request.operation)).id;await save();}
+  this.checkAuth(generation,current);
   await this.provider.dispatch(request.final);
   try{
-   const result=await this.wait(request.final,current);
+   const result=await this.wait(request.final,current);this.checkAuth(generation,current);
    request.status='confirmed';request.result=result;await save();this.completed.set(key,request.final);
    return result;
-  }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();}throw e;}
+  }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.clearRejected(key,request);}throw e;}
+ }
+ async clearRejected(key,request){
+  if(request.status!=='rejected')throw P.error('COMMAND_NOT_FINISHED');
+  // Сам отказ уже проверен; удаление локальной записи не повторяет действие.
+  // Следующее явное нажатие пользователя создаст новый UUID.
+  try{await this.provider.acknowledge(request.final);}catch{}
+  localStorage.removeItem(key);
  }
  async cleanCompleted(){
   for(const [key,id] of this.completed){
@@ -257,7 +276,8 @@ class Client{
     const fingerprint=key.slice(prefix.length),context={format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint};
     const request=await P.openKey(JSON.parse(localStorage.getItem(key)),current.profile.readKey,context);
     if(request.status==='confirmed'){this.completed.set(key,request.final);continue;}
-    if(request.status==='rejected'){this.status(request.error.message,true);continue;}
+    this.checkAuth(generation,current);
+   if(request.status==='rejected'){this.status(request.error.message,true);await this.clearRejected(key,request);i--;continue;}
     const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
     const work=this.finishRequest(key,fingerprint,request,current,save);this.activeWork.set(key,work);
     work.then(()=>window.dispatchEvent(new Event('sverka-github-confirmed'))).catch(e=>this.status(human(e).message,true)).finally(()=>this.activeWork.delete(key));

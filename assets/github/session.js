@@ -65,9 +65,11 @@ class Session{
   }catch(e){reader.close();throw e;}
  }
  async access(kind,secret){
+  const generation=this.generation;
   const path=await A.path(this.store,kind,secret),head=await this.head(),envelope=await this.read(path,head);
   const password=kind==='refresh'?await P.hash({purpose:'sverka-refresh-v1',token:secret}):secret;
   const profile=await V.unlock(envelope,password,{store:this.store,actor:envelope?.audience,epoch:envelope?.revision});
+  if(generation!==this.generation)throw P.error('SESSION_CHANGED');
   return this.resume(profile,{head});
  }
  require(){

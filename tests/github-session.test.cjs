@@ -5,10 +5,11 @@ const P=require('../assets/github/protocol.js'),S=require('../assets/github/stor
 const password='Вымышленный-длинный-пароль-123';
 async function fixture(){
  const store='session_test',id=randomUUID(),profile={id,epoch:1,...await P.identity(),readKey:randomBytes(32).toString('base64')};
- let now=Date.now(),head='a'.repeat(40);const reads=[],files=new Map();
+ let now=Date.now(),head='a'.repeat(40),publication=0;const reads=[],files=new Map();
  const vault=await V.lock(profile,password,store);files.set(await loginPath(store,'fixture@staff.test'),vault);
  const view={actor:id,epoch:1,revoked:false,bootstrap:{me:{user_id:id,active:true,role:'employee'}},tables:{},chunks:{}};
- async function publish(value=view,revision=1){files.set('data/v1/views/'+id+'.enc',await S.sealKey(value,profile.readKey,{store,audience:id,revision}));}
+ // В Git изменение файлов всегда создаёт новый SHA, включая откат содержимого.
+ async function publish(value=view,revision=1){if(publication++)head=require('node:crypto').createHash('sha1').update(String(publication)).digest('hex');files.set('data/v1/views/'+id+'.enc',await S.sealKey(value,profile.readKey,{store,audience:id,revision}));}
  await publish();
  const config={store,head:async()=>head,read:async(path,ref)=>{reads.push({path,ref});return files.get(path);},now:()=>now};
  return {profile,view,files,config,reads,publish,session:new Session(config),expire:()=>{now+=16*60*1000;}};
@@ -64,11 +65,21 @@ test('Пакет таблиц читается из одного SHA; следу
  let release,started;const entered=new Promise(r=>started=r),original=f.session.current.reader.read;
  f.session.current.reader.read=async(p,h)=>{if(p===path){started();await new Promise(r=>release=r);}return original(p,h);};
  const pending=f.session.snapshot([table]);await entered;const refresh=f.session.refresh();release();
- const result=await pending;assert.equal(result.tables.orders[0].amount,'123.45');assert.equal(result.head,'a'.repeat(40));await refresh;assert.ok(f.session.info());
+ const result=await pending;assert.equal(result.tables.orders[0].amount,'123.45');assert.equal(result.head,await f.config.head());await refresh;assert.ok(f.session.info());
 });
 test('Выход закрывает ожидающие чтения, старый ответ не выдаётся новой учётке',async()=>{
  const f=await fixture();await f.session.signIn('fixture@staff.test',password);
  let release,started;const entered=new Promise(r=>started=r);f.session.current.reader.head=()=>{started();return new Promise(r=>release=r);};
  const first=f.session.refresh(),second=f.session.refresh();await entered;f.session.signOut();
  const failures=Promise.all([assert.rejects(first,{code:'VIEW_SUPERSEDED'}),assert.rejects(second,{code:'SESSION_CHANGED'})]);release('a'.repeat(40));await failures;assert.equal(f.session.info(),null);
+});
+
+test('Старый refresh или ссылка не восстанавливают вход после выхода во время загрузки',async()=>{
+ const f=await fixture(),A=require('../assets/github/access.js'),secret='c'.repeat(36);
+ f.files.set(await A.path(f.config.store,'link',secret),await V.lock(f.profile,secret,f.config.store));
+ let release;f.session.head=()=>new Promise(r=>release=r);
+ const pending=f.session.access('link',secret);
+ while(!release)await new Promise(r=>setImmediate(r));
+ f.session.signOut();release('a'.repeat(40));
+ await assert.rejects(pending,{code:'SESSION_CHANGED'});assert.equal(f.session.info(),null);
 });

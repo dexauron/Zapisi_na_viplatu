@@ -1,0 +1,37 @@
+// Регрессии асинхронного входа и подтверждённых отказов; только вымышленные данные.
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+function fixture(){
+ const context=vm.createContext({crypto:require('node:crypto').webcrypto,TextEncoder,TextDecoder,Buffer,setTimeout,clearTimeout,console});
+ vm.runInContext('window=globalThis;navigator={};',context);
+ for(const file of ['protocol.js','client.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../assets/github',file),'utf8'),context);
+ vm.runInContext(`
+ const values=new Map();localStorage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
+ const P=SverkaGitProtocol,c=Object.create(SverkaGitClient.Client.prototype);let current=null,release;
+ const delayed=new Promise(r=>release=r);
+ Object.assign(c,{storageKey:'fixture',store:'fixture',config:{},anon:false,generation:0,resuming:null,transport:{token:null},pendingRequests:new Map(),activeWork:new Map(),completed:new Map(),storage:{openSession:()=>delayed,remove:async()=>{}},session:{get current(){return current},info:()=>current?{user:{id:current.userId||'fixture-user'}}:null,require:()=>{if(!current)throw P.error('SESSION_REQUIRED');return current;},signOut:()=>{current=null},resume:async p=>{current={profile:p,userId:p.userId}},signIn:async()=>{current={profile:{id:'new-profile'},userId:'new-user'}}},configure:async()=>{},persist:async()=>localStorage.setItem('fixture','RESTORED'),monitor:()=>{},status:()=>{}});
+ function saved(){localStorage.setItem('fixture',JSON.stringify({format:'sverka.github.session.v1',expiresAt:Date.now()+60000,user:{id:'fixture-user'},sealed:{}}));}
+ `,context);return source=>vm.runInContext(source,context);
+}
+test('Выход во время открытия IndexedDB не восстанавливает сессию и запись',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{saved();const pending=c.getSession();await c.signOut();release({id:'old-profile'});const r=await pending;return !r.data.session&&r.error.code==='SESSION_CHANGED'&&!current&&!localStorage.getItem('fixture');})()`),true);
+});
+test('Запоздавшее восстановление не сбрасывает новый вход другой учётки',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{saved();const pending=c.getSession();await c.signIn({email:'fixture',password:'fixture'});release({id:'old-profile'});const r=await pending;return r.error.code==='SESSION_CHANGED'&&current.userId==='new-user';})()`),true);
+});
+test('Выход во время шифрования не оставляет запоздавшую сохранённую сессию',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'fixture-profile'}};c.storage.sealSession=()=>delayed;const pending=SverkaGitClient.Client.prototype.persist.call(c);await c.signOut();release({actor:'fixture-profile'});try{await pending;return false;}catch(e){return e.code==='SESSION_CHANGED'&&!localStorage.getItem('fixture');}})()`),true);
+});
+test('Выход во время configure отменяет последующее сохранение восстановленного входа',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{saved();let unblock,entered;const configuring=new Promise(r=>entered=r);c.storage.openSession=async()=>({id:'old-profile'});c.configure=()=>{entered();return new Promise(r=>unblock=r);};const pending=c.getSession();await configuring;await c.signOut();unblock();const r=await pending;return r.error.code==='SESSION_CHANGED'&&!current&&!localStorage.getItem('fixture');})()`),true);
+});
+test('Окончательный отказ показан один раз, следующее явное действие создаёт новую попытку',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{const profile={id:'fixture',readKey:Buffer.alloc(32,7).toString('base64')},actor={profile},operation={type:'table',table:'orders',action:'delete',filters:[{column:'id',op:'eq',value:'fixture-id'}]},fingerprint=await P.hash(operation),key='sverka-github-request:fixture:fixture:'+fingerprint,context={format:'sverka-request-v1',store:'fixture',actor:'fixture',key:fingerprint};current=actor;c.transport.token='fixture';let retried=0;c.provider={acknowledge:async()=>{}};localStorage.setItem(key,JSON.stringify(await P.sealKey({status:'rejected',final:'old-uuid',error:{code:'23503'}},profile.readKey,context)));try{await c.mutate(operation,actor);return false;}catch(e){if(e.code!=='23503')return false;}if(values.has(key))return false;c.finishRequest=async()=>{retried++;return 'new attempt';};const result=await c.mutate(operation,actor);return result==='new attempt'&&retried===1;})()`),true);
+});
+test('Неизвестный исход сохраняет UUID и не превращается в новую операцию',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{const request={parts:[],done:0,final:'same-uuid',operation:{type:'fixture'}};let prepared=0,dispatched=[];c.provider={prepare:async()=>{prepared++;return {id:'new-uuid'};},dispatch:async id=>dispatched.push(id)};c.wait=async()=>{throw P.error('QUEUE_SEND_UNKNOWN');};const save=async()=>{};current={profile:{id:'fixture'}};for(let i=0;i<2;i++)try{await c.finishRequest('fixture','hash',request,current,save);}catch(e){if(e.code!=='QUEUE_SEND_UNKNOWN')return false;}return prepared===0&&request.final==='same-uuid'&&dispatched.join(',')==='same-uuid,same-uuid'&&!request.status;})()`),true);
+});
+
+test('Выход во время подготовки записи не отправляет действие от новой учётки',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{const actor={profile:{id:'fixture',readKey:Buffer.alloc(32,7).toString('base64')}};current=actor;c.transport.token='fixture';let entered,unblock,sent=0;const sealing=new Promise(r=>entered=r),seal=P.sealKey;P.sealKey=async(...args)=>{entered();await new Promise(r=>unblock=r);return seal(...args);};c.finishRequest=async()=>{sent++;};const pending=c.mutate({type:'table',table:'orders',action:'insert',row:{id:'fixture'}},actor);await sealing;await c.signOut();current={profile:{id:'new-profile'},userId:'new-user'};unblock();try{await pending;return false;}catch(e){return e.code==='SESSION_CHANGED'&&sent===0;}})()`),true);
+});

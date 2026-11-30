@@ -43,7 +43,7 @@ jobs:
           cp -r index.html app.html list.html admin.html sw.js manifest.webmanifest assets vendor .nojekyll _site/
           rm -f _site/assets/config.example.js
           # новая версия файлов при каждой выкладке — браузер не возьмёт старый CSS/JS из кэша
-          v="${GITHUB_SHA::8}"
+          v="${GITHUB_SHA::8}-${GITHUB_RUN_ID}"
           sed -i -E "s#(src|href)=\"(assets/[^\"?]+|vendor/[^\"?]+|manifest\.webmanifest)\"#\1=\"\2?v=$v\"#g" _site/*.html
           sed -i "s#vendor/xlsx.core.min.js'#vendor/xlsx.core.min.js?v=$v'#" _site/assets/common.js
           node scripts/github/build-config.cjs > _site/assets/config.js

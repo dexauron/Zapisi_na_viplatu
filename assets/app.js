@@ -199,13 +199,13 @@
       if (!d.me && session?.user?.email?.endsWith('@' + REP_DOMAIN)) { location.replace('index.html'); return false; }
       await signOutClean('Нет доступа: учётная запись не активна'); return false;
     }
-    st.me = d.me; st.cacheStale = false;
+    st.me = d.me; st.cacheStale = false; st.workspace = d.github?.workspace || {}; st.lastSync = new Date().toISOString();
     resetRange(); invoiceSearchCache.clear();
     st.reps = sortRu(d.reps || [], 'full_name'); st.stores = sortRu(d.stores || [], 'name');
     st.orders = d.orders || []; st.staff = sortRu(d.staff || [], 'full_name');
     st.payouts = d.payouts || []; st.access = d.access || []; st.repUsers = d.rep_users || [];
     st.unrec = d.unrec || null; st.open1c = d.open1c || null; st.dbMb = d.db_mb ?? null;
-    applyQueue(); cacheSave(); offlineBar();
+    await loadWorkbenchPreferences(); applyQueue(); cacheSave(); offlineBar();
     return true;
   }
   async function signOutClean(msg) {
@@ -224,7 +224,7 @@
     try { n ? navigator.setAppBadge?.(n) : navigator.clearAppBadge?.(); } catch { /* значок на иконке поддерживается не везде */ }
   }
   function openTab(t) {
-    st.tab = t; render(); window.scrollTo(0, 0);
+    st.scroll ||= {}; st.scroll[st.tab] = window.scrollY; st.tab = t; render(); window.scrollTo(0, st.scroll[t] || 0); saveWorkbenchPreferences();
     $('page').classList.remove('enter'); void $('page').offsetWidth; $('page').classList.add('enter');
   }
   $('tabs').addEventListener('click', (e) => {
@@ -268,8 +268,9 @@
         st.q[segKey] = next; render.body();
       }); }
     $('view-create')?.addEventListener('click', createForTab);
+    mountWorkbenchViews(segKey); saveWorkbenchPreferences();
   }
-  const setBody = (html) => { $('body').innerHTML = html; };
+  const setBody = (html) => { $('body').innerHTML = html; saveWorkbenchPreferences(); };
   // Периоды по умолчанию: заказы — неделя, выплаты — месяц, 1С — месяц, история — неделя
   st.per = { orders: A.period('week'), payouts: A.period('month'), one: A.period('month'), hist: A.period('week') };
   // При старте загружены последние 90 дней. Давний период (или поиск по всем датам) — дозагрузить с сервера и перерисовать
@@ -344,7 +345,7 @@
   function renderOrders() {
     if (!['wait', 'delivered', 'all'].includes(st.seg.orders)) st.seg.orders = 'wait';
     frame('Заказы', null, 'orders', 'ФИО, ИП, № или сумма');
-    render.body = renderOrdersBody; renderOrdersBody();
+    render.body = renderOrdersBody; renderOrdersBody(); withRange(st.q.orders?.trim()?A.period('all'):st.per.orders);
   }
   function orderFields(o) {
     const r = repById(o.rep_id), s = storeById(o.store_id);
@@ -365,7 +366,7 @@
     const matched = A.rank(q, view, orderFields);
     const waitAll = matched.filter((o) => o.status === 'ordered'), deliv = matched.filter((o) => o.status === 'delivered');
     // плитки итогов — они же фильтр; повторное нажатие — все заказы периода
-    let rows = matched;
+    let rows = matched.filter(o => matchesWorkbenchFilter(o, 'orders'));
     let html = (q ? searchSummary(matched.length) : A.periodBar(P)) + `<div class="stats">
       <button class="stat ${seg === 'wait' ? 'on' : ''}" data-oseg="wait"><div class="k"><span class="dot" style="background:var(--blue)"></span>Ожидается · ${waitAll.length}</div>${statV(A.sum(waitAll))}</button>
       <button class="stat ${seg === 'delivered' ? 'on' : ''}" data-oseg="delivered"><div class="k"><span class="dot" style="background:var(--green)"></span>Пришли · ${deliv.length}</div>${statV(A.sum(deliv))}</button></div>
@@ -389,6 +390,7 @@
       A.haptic(); st.seg.orders = st.seg.orders === b.dataset.oseg ? 'all' : b.dataset.oseg; renderOrdersBody();
     }));
     $('body').querySelectorAll('.cell[data-id]').forEach((c) => c.addEventListener('click', () => orderDetail(c.dataset.id)));
+    mountWorkbenchTable('orders', rows);
   }
   // «пришло 4 870 ₽ (−130 ₽)» — сумма приходной накладной из 1С рядом с заказанной
   function actualNote(o) {
@@ -414,7 +416,7 @@
     if (o.status === 'ordered') acts.push(btn('cancel', 'Отменить заказ', 'red'));
     else acts.push(btn('reopen', 'Вернуть в «Ожидается»'));
     if (isAdmin()) acts.push(btn('delete', 'Удалить', 'red'));
-    const api = A.sheet({ title: 'Заказ', left: 'Закрыть', body: `
+    const api = A.sheet({ record: {entity:'orders',id}, title: 'Заказ', left: 'Закрыть', body: `
       <div class="hero"><div class="amount">${A.fmtMoney(o.amount)}</div><div class="who">${E(repLabel(r))}</div>${A.pill(v)}</div>
       <div class="section-h"><span>Детали</span></div>
       ${info([['Магазин', s?.name], ['№ заказа', o.order_no], ['Дата заказа', A.fmtDate(o.order_date)],
@@ -545,7 +547,7 @@
     const t = A.today();
     const lastStore = o ? o.store_id : (localStorage.getItem('lastStore') || '');
     const api = A.sheet({
-      title: o ? 'Изменить заказ' : 'Новый заказ', right: { label: 'Готово', onClick: (api) => save(api) },
+      draftKey: 'orders:' + (o?.id || 'new'), title: o ? 'Изменить заказ' : 'Новый заказ', right: { label: o ? 'Сохранить' : 'Добавить', onClick: (api) => save(api) },
       body: `<div class="list" style="margin-top:8px">${repPicker(o?.rep_id || preset.rep_id)}
           ${field('Сумма, ₽', `<input name="amount" inputmode="decimal" placeholder="0,00" value="${o ? String(o.amount).replace('.', ',') : ''}" required>`)}
           ${field('Придёт', `<input name="expected_date" type="date" value="${o ? o.expected_date || '' : preset.expected_date || A.addDays(t, 1)}">`)}
@@ -560,6 +562,7 @@
         </div></div>
         <button class="btn blue" type="button" data-act="save">${o ? 'Сохранить' : 'Записать заказ'}</button>`,
     });
+    api.expectedUpdatedAt = o?.updated_at;
     const f = api.body; bindPickers(api);
     const exp = f.querySelector('[name=expected_date]');
     const marks = () => f.querySelectorAll('.chip').forEach((c) => {
@@ -579,18 +582,18 @@
     async function save(api) {
       const v = (n) => f.querySelector(`[name=${n}]`).value.trim();
       const amount = parseAmount(v('amount'));
-      if (!(amount > 0)) return A.toast('Укажите положительную сумму с точностью до копеек', true);
-      if (v('expected_date') && v('expected_date') < v('order_date')) return A.toast('Дата прихода раньше даты заказа', true);
+      if (!(amount > 0)) return A.fieldError(f, 'amount', 'Укажите положительную сумму с точностью до копеек');
+      if (v('expected_date') && v('expected_date') < v('order_date')) return A.fieldError(f, 'expected_date', 'Дата прихода раньше даты заказа');
       api.busy(true);
       try {
         const p = await resolvePickers(f);
         const row = { ...p, amount, order_no: v('order_no') || null, order_date: v('order_date'), expected_date: v('expected_date') || null, comment: v('comment') || null };
-        const r = await write('orders', o ? 'update' : 'insert', o?.id, row);
+        const r = await write('orders', o ? 'update' : 'insert', o?.id, row, {expectedUpdatedAt:api.expectedUpdatedAt});
         st.orders.sort((a, b) => b.order_date.localeCompare(a.order_date) || (b.created_at || '').localeCompare(a.created_at || ''));
         if (row.store_id) localStorage.setItem('lastStore', row.store_id);
         api.close(); A.toast((o ? 'Сохранено' : 'Заказ записан') + (r.offline ? ' · отправится при появлении сети' : ''));
         if (st.tab === 'orders') render.body(); else render();
-      } catch (e) { api.busy(false); A.toast(humanError(e), true); }
+      } catch (e) { api.busy(false); if(e.code==='40001'&&e.latest) A.conflictPanel(api,e); else A.toast(humanError(e), true); }
     }
   }
 
@@ -600,7 +603,7 @@
   function renderPayouts() {
     if (!['all', 'to_pay', 'reserved', 'paid'].includes(st.seg.payouts)) st.seg.payouts = 'all';
     frame('Выплаты', null, 'payouts', 'ФИО, ИП, № или сумма');
-    render.body = renderPayoutsBody; renderPayoutsBody();
+    render.body = renderPayoutsBody; renderPayoutsBody(); withRange(st.q.payouts?.trim()?A.period('all'):st.per.payouts);
   }
   function renderPayoutsBody() {
     const seg = st.seg.payouts, t0 = A.today(), q0 = (st.q.payouts || '').trim(), P = st.per.payouts, per = A.periodRange(P);
@@ -611,7 +614,7 @@
     const view = st.payouts.filter(inView);
     // Каждый статус имеет собственный фильтр; резерв остаётся в активных записях по всем датам.
     const matched = A.rank(q0, view, payoutFields);
-    const rows = matched.filter((p) => seg === 'all' || (seg === 'to_pay' ? !isPaid(p) : p.status === seg));
+    const rows = matched.filter((p) => (seg === 'all' || (seg === 'to_pay' ? !isPaid(p) : p.status === seg)) && matchesWorkbenchFilter(p, 'payouts'));
     const open = matched.filter((p) => !isPaid(p)), reserved = matched.filter((p) => p.status === 'reserved'), paidM = matched.filter(isPaid);
     let html = (q0 ? searchSummary(matched.length) : A.periodBar(P)) + `<div class="stats payout-stats">
       <button class="stat ${seg === 'to_pay' ? 'on' : ''}" data-seg="to_pay"><div class="k"><span class="dot" style="background:var(--orange)"></span>Ожидают выдачи · ${open.length}</div>${statV(A.sum(open))}</button>
@@ -637,7 +640,7 @@
     $('body').querySelectorAll('[data-seg]').forEach((b) => b.addEventListener('click', () => {
       A.haptic(); st.seg.payouts = st.seg.payouts === b.dataset.seg ? 'all' : b.dataset.seg; renderPayoutsBody();
     }));
-    bindCells($('body'));
+    bindCells($('body')); mountWorkbenchTable('payouts', rows);
     $('pay-xls')?.addEventListener('click', () => A.toExcel(`Выплаты ${q ? 'поиск' : A.periodLabel(P)}`,
       ['Дата', 'Поставщик', 'ИП / компания', '№ накладной', 'Сумма', 'Статус', 'Деньги выданы', 'Получил', 'Основание', 'Комментарий', 'Отложено по РКО'],
       rows.map((p) => { const r = repById(p.rep_id); return [p.payout_date, r?.full_name || '', r?.company || '', p.invoice_no || '', Number(p.amount),
@@ -739,7 +742,7 @@
   function payoutDetail(id) {
     const p = st.payouts.find((x) => x.id === id); if (!p) return;
     const paid = p.status === 'paid';
-    const api = A.sheet({ title: 'Выплата', left: 'Закрыть', body: `
+    const api = A.sheet({ record: {entity:'payouts',id}, title: 'Выплата', left: 'Закрыть', body: `
       <div class="hero"><div class="amount ${paid ? 'paid' : ''}">${A.fmtMoney(p.amount)}</div><div class="who">${E(repLabel(repById(p.rep_id)))}</div>${A.pill(A.payView(p.status))}</div>
       ${paid && !p.paid_by && !p.received_at ? '<div class="footer-note warn">Отметка создана в прежней версии. Проверьте фактическую выдачу. Если деньги ещё у вас, нажмите «Отменить выдачу».</div>' : ''}
       ${p.link_review_required ? '<div class="footer-note warn">Накладная изменилась. Проверьте запись; автоматический подбор другой накладной остановлен.</div>' : ''}
@@ -748,6 +751,7 @@
       ${paid ? btn('st_to_pay', 'Отменить выдачу') : btn('st_paid', 'Деньги выданы', 'green')}${p.status !== 'paid' && p.payout_date >= A.today() ? btn('remind', 'Напомнить в календаре') : ''}${!paid ? btn('edit', 'Изменить') + btn('delete', 'Удалить', 'red') : ''}
       ${payoutReviews().some((w) => w.id === id) ? btn('reviewed', 'Прежняя отметка проверена') : ''}
       <div class="section-h"><span>История</span></div><div id="hist"></div>` });
+    api.body.querySelector('.hero')?.insertAdjacentHTML('afterend', A.payoutTimeline(p));
     loadHistory({ entity_id: id }, api.body.querySelector('#hist'));
     if (p.doc_id) {
       sb.from('docs').select('*').eq('id', p.doc_id).maybeSingle().then(({ data: d }) => {
@@ -772,7 +776,7 @@
   }
   function payoutForm(p = null, preset = {}) {
     const api = A.sheet({
-      title: p ? 'Изменить выплату' : 'Новая выплата', right: { label: 'Готово', onClick: (a) => save(a) },
+      draftKey: 'payouts:' + (p?.id || 'new'), title: p ? 'Изменить выплату' : 'Новая выплата', right: { label: p ? 'Сохранить' : 'Добавить', onClick: (a) => save(a) },
       body: `<div class="section-h"><span>Кому</span></div><div class="list">${repPicker(p?.rep_id || preset.rep_id)}${storePicker(p?.store_id)}</div>
         <div id="inv1c"></div>
         <div class="section-h"><span>Выплата</span></div><div class="list">
@@ -786,11 +790,14 @@
         <div class="section-h"><span>Комментарий</span></div><div class="list"><label class="field"><textarea name="comment">${E(p?.comment || '')}</textarea></label></div>
         <button class="btn blue" type="button" data-act="save">${p ? 'Сохранить' : 'Добавить'}</button>`,
     });
+    api.expectedUpdatedAt = p?.updated_at;
     const f = api.body; onActs(api, { save: () => save(api) });
     // Долг поставщика по 1С прямо в форме. Новая запись — можно отметить несколько накладных:
     // сохранится по записи на каждую (у каждой своя сумма и №), так сверка с 1С остаётся точной.
     const box1c = f.querySelector('#inv1c'); let seq1c = 0, all1c = false, data1c = [];
     const picked = new Set(p?.doc_id || preset.doc_id ? [p?.doc_id || preset.doc_id] : []);
+    api.draftExtra = () => ({ picked: [...picked] });
+    api.restoreExtra = extra => { picked.clear(); for (const id of extra?.picked || []) if (/^[a-f0-9-]{36}$/i.test(id)) picked.add(id); docRep = f.querySelector('[name=rep_id]').value || null; load1c(docRep); };
     const amountIn = f.querySelector('[name=amount]'), noIn = f.querySelector('[name=invoice_no]'), docIn = f.querySelector('[name=doc_id]');
     let docRep = picked.size ? (p?.rep_id || preset.rep_id) : null;
     const applyPicked = () => {
@@ -854,8 +861,8 @@
     async function save(api) {
       const v = (n) => f.querySelector(`[name=${n}]`).value.trim();
       const amount = parseAmount(v('amount'));
-      if (!(amount > 0)) return A.toast('Укажите положительную сумму с точностью до копеек', true);
-      if (!v('payout_date')) return A.toast('Укажите дату выплаты', true);
+      if (!(amount > 0)) return A.fieldError(f, 'amount', 'Укажите положительную сумму с точностью до копеек');
+      if (!v('payout_date')) return A.fieldError(f, 'payout_date', 'Укажите дату выплаты');
       api.busy(true);
       try {
         const pk = await resolvePickers(f);
@@ -881,12 +888,12 @@
           return;
         }
         const row = { ...pk, amount, invoice_no: v('invoice_no') || null, doc_id: v('doc_id') || null, payout_date: v('payout_date'), basis: v('basis') || null, comment: v('comment') || null };
-        const r = await write('payouts', p ? 'update' : 'insert', p?.id, row);
+        const r = await write('payouts', p ? 'update' : 'insert', p?.id, row, {expectedUpdatedAt:api.expectedUpdatedAt});
         st.payouts.sort((a, b) => b.payout_date.localeCompare(a.payout_date));
         api.close(); A.toast('Сохранено' + (r.offline ? ' · отправится при появлении сети' : '')); render();
         if (row.doc_id && st.unrec?.n > 0 && !p) { st.unrec.n--; st.unrec.sum = Math.max(0, st.unrec.sum - amount); }
         preset.after?.();
-      } catch (e) { api.busy(false); A.toast(humanError(e), true); }
+      } catch (e) { api.busy(false); if(e.code==='40001'&&e.latest) A.conflictPanel(api,e); else A.toast(humanError(e), true); }
     }
   }
 
@@ -904,7 +911,7 @@
   function renderDirBody() {
     const q = st.q.dir;
     st.dirOpen = st.dirOpen || new Set();
-    const ranked = A.rank(q, st.reps, repFields);
+    const ranked = A.rank(q, st.reps, repFields).filter(r => st.workFilter?.dir !== 'favorites' || st.favorites?.includes(r.id));
     if (!ranked.length) { setBody(A.emptyState(q ? 'Ничего не найдено' : 'Представителей нет', q ? '' : 'Нажмите «+», чтобы добавить')); return; }
     const waiting = waitingMap();
     // все торговые каждой компании (для числа в строке ИП), найденные — в порядке поиска
@@ -1038,7 +1045,7 @@
           ? `<div class="stat" style="cursor:default"><div class="k"><span class="dot" style="background:var(--orange)"></span>Долг по 1С</div>${statV(debt)}</div>`
           : `<div class="stat" style="cursor:default"><div class="k"><span class="dot" style="background:var(--orange)"></span>Не оплачено · ${unpaid.length}</div>${statV(A.sum(unpaid))}</div>`)
           : `<div class="stat" style="cursor:default"><div class="k"><span class="dot" style="background:var(--green)"></span>Пришло · ${ords.filter((o) => o.status === 'delivered').length}</div><div class="v">${A.fmtMoney(A.sum(ords.filter((o) => o.status === 'delivered')))}</div></div>`}`;
-    const api = A.sheet({ title: '', left: 'Закрыть', body: `
+    const api = A.sheet({ record: {entity:'reps',id}, title: r.full_name, left: 'Закрыть', body: `
       <div class="hero">${A.av(r.full_name, 'width:72px;height:72px;font-size:26px;margin:0 auto 10px;border-radius:24px')}
         <div style="font-size:23px;font-weight:720;letter-spacing:-.02em">${E(r.full_name)}</div><div class="who">${E([r.company, phone1].filter(Boolean).join(' · ') || 'Торговый представитель')}${r.active ? '' : ' · отключён'}</div></div>
       <div class="quick" style="--qn:${1 + isAdmin() + !!phone1 + isAdmin()};margin:16px 0 4px">
@@ -1117,7 +1124,7 @@
       if (!d) return;
       const link = st.payouts.find((p) => p.doc_id === d.id), basis = d.basis_id ? docById().get(d.basis_id) : null;
       const canRecord = d.kind === 'in' && !d.deleted && Number(d.open) > 0 && !link;
-      const a2 = A.sheet({ title: docLabel(d), left: 'Назад', onBack: () => repDetail(id, 'docs'), body: `
+      const a2 = A.sheet({ title: docLabel(d), record: {entity:'docs',id:d.id}, left: 'Назад', onBack: () => repDetail(id, 'docs'), body: `
         <div class="hero"><div class="amount">${A.fmtMoney(Number(d.inc) || Number(d.dec))}</div><div class="who">${E(docTitle(d))}</div>
           ${d.deleted ? A.pill({ label: 'Удалён в 1С', c: 'red' }) : d.kind === 'in' ? A.pill(Number(d.open) > 0 ? { label: `Не оплачено ${A.fmtMoney(d.open)}`, c: 'orange' } : { label: 'Оплачено', c: 'green' }) : ''}</div>
         <div class="section-h"><span>Из 1С</span></div>
@@ -1229,7 +1236,7 @@
       <div class="s">${E(when)}</div></div><div class="r"><div class="amt">${A.fmtMoney(o.amount)}</div>${A.pill(v)}</div></button>`;
   }
   function repForm(r = null) {
-    const api = A.sheet({ title: r ? 'Изменить' : 'Новый представитель', right: { label: 'Готово', onClick: (a) => save(a) }, body: `
+    const api = A.sheet({ draftKey: 'reps:' + (r?.id || 'new'), title: r ? 'Изменить' : 'Новый представитель', right: { label: 'Сохранить', onClick: (a) => save(a) }, body: `
       <div class="section-h"><span>Данные</span></div><div class="list">
         ${field('ФИО', `<input name="full_name" value="${E(r?.full_name || '')}" placeholder="обязательно">`)}
         ${field('Компания', `<input name="company" value="${E(r?.company || '')}" placeholder="поставщик / дистрибьютор">`)}
@@ -1249,7 +1256,7 @@
   }
   function storeForm(s = null) {
     const canEdit = !s || isAdmin();
-    const api = A.sheet({ title: s ? 'Магазин' : 'Новый магазин', left: canEdit ? 'Отмена' : 'Закрыть', right: canEdit ? { label: 'Готово', onClick: (a) => save(a) } : null, body: `
+    const api = A.sheet({ draftKey: 'stores:' + (s?.id || 'new'), title: s ? 'Магазин' : 'Новый магазин', left: canEdit ? 'Отмена' : 'Закрыть', right: canEdit ? { label: 'Готово', onClick: (a) => save(a) } : null, body: `
       <div class="section-h"><span>Данные</span></div><div class="list">
         ${field('Название', `<input name="name" value="${E(s?.name || '')}" ${canEdit ? '' : 'readonly'}>`)}
         ${field('Адрес', `<input name="address" value="${E(s?.address || '')}" ${canEdit ? '' : 'readonly'} placeholder="необязательно">`)}</div>
@@ -1278,10 +1285,10 @@
   // ЕЩЁ: профиль, сотрудники, выход
   // =====================================================================
   function renderMore() {
-    frame('Ещё', null, null, null);
+    frame('Настройки и инструменты', null, null, null);
     render.body = renderMore;
     const roleName = (s) => (s.role === 'admin' ? 'Администратор' : 'Сотрудник');
-    let html = '';
+    let html = '<div class="list"><button class="cell action" data-work-guide>Как работать со Сверкой</button><button class="cell action" data-work-attention>Требует внимания</button><button class="cell action" data-work-operations>Сохранение изменений</button></div>';
     if (isAdmin()) {
       html += `<div class="section-h"><span>Сотрудники</span></div><div class="list">` + st.staff.map((s) =>
         `<button class="cell" data-staff="${s.user_id}">${A.av(s.full_name)}<div class="main"><div class="t">${E(s.full_name)}${s.user_id === st.me.user_id ? ' <span class="value">· вы</span>' : ''}</div>
@@ -1298,7 +1305,7 @@
           <button class="cell action" data-shared="open">Открыть</button>
           <button class="cell action" data-shared="reset">Выдать новую ссылку</button></div>
         <div class="footer-note">Одна ссылка для всех: кто и на какое число записан на выплату. Выплаченные не видны. Новая ссылка отключает старую.</div>
-        ${st.dbMb != null ? `<div class="section-h"><span>Место</span></div><div class="list"><div class="cell static"><div class="main">База данных</div>
+        ${window.APP_CONFIG.STORAGE_MODE !== 'github' && st.dbMb != null ? `<div class="section-h"><span>Место</span></div><div class="list"><div class="cell static"><div class="main">База данных</div>
           <div class="value" style="color:var(--${st.dbMb >= 400 ? 'red' : 'label2'})">${st.dbMb} МБ из 500</div></div></div>
           ${st.dbMb >= 400 ? '<div class="footer-note warn">База почти заполнена — сообщите, чтобы перенести старые документы в архив.</div>' : ''}` : ''}`;
     } else {
@@ -1310,7 +1317,7 @@
         Safari → «Поделиться» → «На экран Домой». Приложение откроется без адресной строки, как обычное.</div></div></div></div>`;
     }
     html += `<div class="section-h"><span>Связь</span></div><div class="list"><button class="cell action" id="netcheck">Проверить связь</button></div>
-      <div class="footer-note">Включите и выключите VPN и проверьте оба раза: видно, доходят ли данные без VPN.</div>`;
+      <div class="footer-note">Проверьте доступность сайта и хранилища, если данные не обновляются.</div>`;
     html += `<div class="section-h"><span>Оформление</span></div><div class="segmented" id="theme">${[['light', 'Светлое'], ['dark', 'Тёмное'], ['auto', 'Как в системе']]
       .map(([k, l]) => `<button data-k="${k}" class="${A.getTheme() === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="section-h"><span>Размер текста</span></div><div class="segmented" id="fz">${[['n', 'Обычный'], ['l', 'Крупный'], ['xl', 'Очень крупный']]
@@ -1324,6 +1331,10 @@
     $('body').querySelectorAll('[data-staff]').forEach((c) => c.addEventListener('click', () => staffForm(st.staff.find((s) => s.user_id === c.dataset.staff))));
     $('body').querySelector('[data-act-add]')?.addEventListener('click', () => staffForm());
     $('netcheck').addEventListener('click', netCheck);
+    if(isAdmin()) { const registry=document.createElement('button');registry.className='btn plain';registry.textContent='Подготовить выплаты на день';registry.onclick=()=>preparationRegistry();$('body').prepend(registry); }
+    $('body').querySelector('[data-work-guide]')?.addEventListener('click', A.openGuide);
+    $('body').querySelector('[data-work-attention]')?.addEventListener('click', openAttention);
+    $('body').querySelector('[data-work-operations]')?.addEventListener('click', A.openOperations);
     $('theme').addEventListener('click', (e) => { const k = e.target.closest('button')?.dataset.k; if (k) { A.haptic(); A.setTheme(k); renderMore(); } });
     $('fz').addEventListener('click', (e) => { const k = e.target.closest('button')?.dataset.k; if (k) { A.haptic(); A.setFz(k); renderMore(); } });
     $('logout').addEventListener('click', async () => {
@@ -1390,6 +1401,8 @@
       st.one = { stats: null, rows: null, view: 'reps', flt: 'all', limit: 150, seq: st.one.seq + 1 };
     }
     accountId = owner; st.me = null; queue = []; queueBlocked = false;
+    clearTimeout(preferenceTimer); st.workbenchLoaded = false; st.workspace = {}; st.favorites = []; st.scroll = {}; st.workFilter = {}; st.tableMode = {};
+    st.q = { orders: '', payouts: '', dir: '' }; st.seg = { today: 'today', orders: 'wait', payouts: 'all', dir: 'reps' }; st.per = { orders: A.period('week'), payouts: A.period('month'), one: A.period('month'), hist: A.period('week') };
     if (!owner) return;
     const key = queueKey(owner);
     const saved = readQueue(key);
@@ -1433,12 +1446,13 @@
     if (w.op === 'insert') q = sb.from(w.table).insert({ ...w.row, id: w.id }).select().single();
     else if (w.op === 'update') q = sb.from(w.table).update(w.row).eq('id', w.id).select().single();
     else q = sb.from(w.table).delete().eq('id', w.id);
+    if (w.op === 'update' && w.expectedUpdatedAt) q = q.eq('updated_at', w.expectedUpdatedAt);
     const { data, error } = await q.setHeader('Authorization', bearer);
     if (error && w.op === 'insert' && error.code === '23505') {
       const existing = await sb.from(w.table).select('*').eq('id', w.id).single().setHeader('Authorization', bearer);
       if (existing.data) return existing.data; // тот же запрос уже сохранён
     }
-    if (error && w.op === 'update' && error.code === 'PGRST116') throw new Error('Запись больше недоступна. Обновите список.');
+    if (error && w.op === 'update' && error.code === 'PGRST116') { const latest = await sb.from(w.table).select('*').eq('id',w.id).maybeSingle(); if(latest.data) throw Object.assign(new Error('Запись уже изменена другим сотрудником'),{code:'40001',latest:latest.data,attempted:w.row}); throw new Error('Запись больше недоступна. Обновите список.'); }
     if (error) throw error;
     return data;
   }
@@ -1466,10 +1480,10 @@
     else list.unshift(data);
   }
   // Записать: сразу на сервер; без сети — в очередь, отправится сама
-  async function write(table, op, id, row = {}) {
+  async function write(table, op, id, row = {}, options = {}) {
     const owner = accountId;
     if (!owner) throw new Error('Войдите в учётную запись');
-    const w = { table, op, id: id || uuid(), row, queue_version: 2 };
+    const w = { table, op, id: id || uuid(), row, queue_version: 2, ...(op === 'update' && (options.expectedUpdatedAt || listOf(table).find(x => x.id === id)?.updated_at) ? {expectedUpdatedAt: options.expectedUpdatedAt || listOf(table).find(x => x.id === id)?.updated_at} : {}) };
     return withQueue(owner, async () => {
       if (owner !== accountId) throw new Error('Сессия изменилась. Войдите в ту же учётную запись.');
       await flushQueue(owner);
@@ -2198,7 +2212,7 @@
   function checkSupplierBalances(file) {
     if (!isAdmin()) return;
     const owner = st.me.user_id;
-    const api = A.sheet({ title: 'Проверка долгов', left: 'Закрыть', body: `
+    const api = A.sheet({ title: 'Проверка долгов', presentation: 'page', noDraft: true, left: 'Закрыть', body: `
       <div class="footer-note">${E(file.name)} · ${importCount(file.balances.length)} контрагентов.
         В файле нет даты остатков. Укажите дату, на которую он сформирован.</div>
       <div class="list">${field('Дата остатков в файле', '<input id="balance-date" type="date" required aria-label="Дата остатков в файле">')}</div>
@@ -2344,7 +2358,7 @@
     });
   }
   function import1C() {
-    const api = A.sheet({ title: 'Загрузка из 1С', left: 'Закрыть', body: `
+    const api = A.sheet({ title: 'Загрузка из 1С', presentation: 'page', noDraft: true, left: 'Закрыть', body: `
       <div class="footer-note" style="margin:12px 4px">Для списка документов или справочника в 1С выберите «Ещё» → «Вывести список» и сохраните в Excel.
         Ведомость взаиморасчётов и регистры причин сохраните в Excel вместе с итогами. Можно выбрать несколько файлов сразу.</div>
       <input type="file" id="imp-file" accept=".xls,.xlsx" multiple class="hidden">
@@ -2360,7 +2374,7 @@
       const i = event.target.closest('[data-balance-file]')?.dataset.balanceFile;
       if (i != null && !running && parsed[Number(i)]?.balances) checkSupplierBalances(parsed[Number(i)]);
     });
-    onActs(api, { pick: () => input.click(), run: () => run() });
+    onActs(api, { pick: () => input.click(), run: () => run(), diff: async () => { const b=f.querySelector('[data-act=diff]'); if(!b||running)return; b.disabled=true; try { const owner=accountId,docs=[]; for(let offset=0;;offset+=1000){const {data,error}=await sb.from('docs').select('*').order('id').range(offset,offset+999);if(error)throw error;if(owner!==accountId||api.closed)return;docs.push(...data);b.textContent='Сравниваем: прочитано '+docs.length+' документов';if(data.length<1000)break;} A.mountImportDiff(f.querySelector('#imp-diff'),window.SverkaImportDiff.compare(groups,docs));b.textContent='Обновить сравнение'; } catch(e){A.toast(humanError(e),true);} finally{b.disabled=false;} } });
     input.addEventListener('change', async () => {
       const files = [...input.files]; input.value = ''; if (!files.length) return;
       if (running) return;
@@ -2378,7 +2392,7 @@
           if (p.info.kind === 'kontr') {
             p.diff = window.RepImport.diff(p.reps, st.reps);
           }
-          parsed.push(p);
+          parsed.push(p); api.setDirty?.(true);
         }
         filename = '';
         ({ groups, stats: docStats } = window.Doc1C.prepareDocs(parsed.filter((p) => p.rows)));
@@ -2416,7 +2430,7 @@
           ${missing.length ? `<div class="footer-note warn">Пустая сумма в строках ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ' и далее' : ''}.</div>` : ''}
           ${p.skipped || missing.length ? '<div class="footer-note">Для этого списка отключена отметка отсутствующих документов как удалённых.</div>' : ''}`;
       }).join('') + (canImport ? `<div class="footer-note">${n(groups.reduce((sum, g) => sum + g.rows.length, 0))} уникальных документов к загрузке.
-          При повторной загрузке программа обновит документы и отчёты за тот же период.</div><button class="btn blue" type="button" data-act="run">Загрузить</button>
+          При повторной загрузке программа обновит документы и отчёты за тот же период.</div>${groups.length ? '<button class="btn plain" type="button" data-act="diff">Сравнить документы построчно</button><div id="imp-diff"></div>' : ''}<button class="btn blue" type="button" data-act="run">Загрузить после проверки</button>
           <div id="imp-progress" class="footer-note" style="text-align:center"></div>` : balanceButtons());
       f.querySelector('[data-act=pick]').textContent = 'Выбрать другие файлы';
       f.querySelector('[data-act=pick]').className = 'btn plain';
@@ -2485,7 +2499,7 @@
         ${st.unrec?.n ? `<button class="btn plain" type="button" data-act="unrec">Накладные без записи · ${st.unrec.n}</button>` : ''}${balanceButtons()}`;
       onActs(api, { unrec: () => { api.close(); openOneC('norec'); }, registers: () => { api.close(); showRegisterReports(); } });
       f.querySelector('[data-act=pick]').classList.add('hidden');
-      api.busy(false);
+      api.markSaved?.(); api.busy(false);
       running = false;
     }
   }
@@ -2716,6 +2730,71 @@
   window.addEventListener('focus', () => refresh());
   setInterval(() => refresh(true), 60000);
   window.addEventListener('sverka-github-confirmed',()=>refresh(true));
+
+
+  // ---------- персональное рабочее место ----------
+  let preferenceTimer;
+  function saveWorkbenchPreferences() {
+    if (!st.me || !st.workbenchLoaded) return;
+    const owner=accountId;clearTimeout(preferenceTimer);preferenceTimer=setTimeout(()=>{
+      if(owner!==accountId)return;
+      A.privateStore.set('workbench',{tab:st.tab,q:st.q,seg:st.seg,per:st.per,workFilter:st.workFilter||{},tableMode:st.tableMode||{},favorites:st.favorites||[],scroll:st.scroll||{}}).catch(()=>{});
+    },400);
+  }
+  async function loadWorkbenchPreferences(){
+    if(st.workbenchLoaded)return;st.workbenchLoaded=true;const owner=accountId;
+    st.workFilter={};st.tableMode={orders:innerWidth>=1180,payouts:innerWidth>=1180};st.favorites=[];st.scroll={};
+    try{const value=await A.privateStore.get('workbench');if(owner!==accountId||!value)return;
+      for(const key of ['q','seg','per','workFilter','tableMode','scroll'])if(value[key]&&typeof value[key]==='object'&&!Array.isArray(value[key]))st[key]={...st[key],...value[key]};
+      st.favorites=Array.isArray(value.favorites)?value.favorites.filter(id=>/^[a-f0-9-]{36}$/i.test(id)):[];
+      if(['today','orders','dir','more',...(isAdmin()?['payouts','sum']:[])].includes(value.tab))st.tab=value.tab;
+    }catch{}
+  }
+  function matchesWorkbenchFilter(row,key){
+    const filter=st.workFilter?.[key];
+    if(filter==='favorites')return st.favorites?.includes(row.rep_id);
+    if(filter==='late')return key==='payouts'?row.status!=='paid'&&row.payout_date<A.today():row.status==='ordered'&&row.expected_date&&row.expected_date<A.today();
+    if(filter==='unreceived')return row.status==='paid'&&!row.received_at;
+    if(filter==='review')return !!row.link_review_required;
+    return true;
+  }
+  function mountWorkbenchViews(key){
+    if(!['orders','payouts','dir'].includes(key))return;
+    const get=()=>({q:st.q[key]||'',seg:st.seg[key],per:st.per[key],filter:st.workFilter?.[key]||'all'});
+    const apply=value=>{st.workFilter||={};st.workFilter[key]=value.filter||'all';st.q[key]=value.q||'';if(value.seg)st.seg[key]=value.seg;if(value.per)st.per[key]=value.per;render();if(value.per)withRange(value.per);saveWorkbenchPreferences();};
+    const common=[{label:'Все записи',value:{filter:'all',seg:'all'}},{label:'Избранные поставщики',value:{filter:'favorites',seg:'all'}}];
+    const builtins=key==='dir'?common.map(x=>({...x,value:{...x.value,seg:'reps'}})):[...common,{label:'Просроченные',value:{filter:'late',seg:'all',per:A.period('all')}},...(key==='payouts'?[{label:'Выданы, получение не подтверждено',value:{filter:'unreceived',seg:'paid',per:A.period('all')}},{label:'Проверить связь с накладной',value:{filter:'review',seg:'all',per:A.period('all')}}]:[])];
+    A.savedViews($('body')||$('page'),{key,get,apply,builtins});
+  }
+  function mountWorkbenchTable(key,rows){
+    if(!st.tableMode?.[key])return;
+    const columns=[{key:'rep',label:'Поставщик',required:true,value:r=>repLabel(repById(r.rep_id))},{key:'date',label:key==='payouts'?'Дата выплаты':'Ожидается',value:r=>key==='payouts'?r.payout_date:r.expected_date||r.order_date,format:A.fmtDate},{key:'number',label:'№ документа',value:r=>r.invoice_no||r.order_no||'—'},{key:'amount',label:'Сумма',required:true,money:true,value:r=>A.toCents(r.amount),format:v=>A.fmtMoney(v/100)},{key:'status',label:'Состояние',value:r=>key==='payouts'?A.payView(r.status).label:A.orderView({status:r.status,expected:r.expected_date}).label},{key:'comment',label:'Комментарий',value:r=>r.comment||''}];
+    A.mountWorkTable($('body'),{key,rows,columns,open:key==='payouts'?payoutDetail:orderDetail,registry:key==='payouts'?preparationRegistry:null});
+  }
+  function preparationRegistry(selected){
+    if(!isAdmin())return;let rows=(selected||st.payouts).filter(p=>p.status!=='paid');let day=A.today();
+    const api=A.sheet({title:'Реестр подготовки выплат',presentation:'page',body:'<div data-registry></div>'});
+    const draw=()=>{const items=selected?rows:rows.filter(p=>p.payout_date===day),total=A.sum(items),reserved=items.reduce((n,p)=>n+A.toCents(p.reserved_amount),0)/100;
+      api.body.querySelector('[data-registry]').innerHTML=`<p class="footer-note">Подготовка денег не означает выдачу. Этот реестр не меняет статусы выплат.</p>${!selected?`<label class="field"><span>День выплаты</span><input type="date" data-day value="${E(day)}"></label>`:''}<div class="stats"><div class="stat"><div class="k">Запланировано</div>${statV(total)}</div><div class="stat"><div class="k">Отложено по РКО</div>${statV(reserved)}</div><div class="stat"><div class="k">Осталось подготовить</div>${statV(Math.max(0,total-reserved))}</div></div><div class="list">${items.map(p=>`<div class="cell static"><div class="main"><b>${E(repLabel(repById(p.rep_id)))}</b><div class="s">${E(p.invoice_no||'Без номера')} · ${E(p.basis||'')}</div></div><div class="r">${A.fmtMoney(p.amount)}<div class="s">отложено ${A.fmtMoney(p.reserved_amount)}</div></div></div>`).join('')||A.emptyState('Нет активных выплат на этот день')}</div><button class="btn blue" data-export-registry ${items.length?'':'disabled'}>Выгрузить реестр в Excel</button>`;
+      api.body.querySelector('[data-day]')?.addEventListener('change',e=>{day=e.target.value;draw();});api.body.querySelector('[data-export-registry]').onclick=()=>A.toExcel('Подготовка выплат '+day,['Дата','Поставщик','Компания','Накладная','Сумма','Отложено','Осталось подготовить'],items.map(p=>{const r=repById(p.rep_id);return[p.payout_date,r?.full_name||'',r?.company||'',p.invoice_no||'',Number(p.amount),Number(p.reserved_amount||0),Math.max(0,A.toCents(p.amount)-A.toCents(p.reserved_amount))/100]}));};draw();
+  }
+  function openAttention(){
+    const t=A.today(),groups=[];
+    const late=st.orders.filter(o=>o.status==='ordered'&&o.expected_date&&o.expected_date<t);if(late.length)groups.push({title:'Поставки просрочены',kind:'orders',rows:late});
+    if(isAdmin()){const unpaid=st.payouts.filter(p=>p.status!=='paid'&&p.payout_date<t),received=st.payouts.filter(p=>p.status==='paid'&&!p.received_at),review=st.payouts.filter(p=>p.link_review_required);if(unpaid.length)groups.push({title:'Выплаты просрочены',kind:'payouts',rows:unpaid});if(received.length)groups.push({title:'Ожидают подтверждения получения',kind:'payouts',rows:received});if(review.length)groups.push({title:'Нужно проверить накладную',kind:'payouts',rows:review});}
+    const api=A.sheet({title:'Требует внимания',body:`<button class="btn plain" data-pending>Проверить сохранение изменений</button>${groups.map(g=>`<div class="section-h"><span>${E(g.title)}</span><span>${g.rows.length}</span></div><div class="list">${g.rows.slice(0,100).map(r=>`<button class="cell" data-attention="${g.kind}" data-record-id="${E(r.id)}"><div class="main"><b>${E(repLabel(repById(r.rep_id)))}</b><div class="s">${E(r.invoice_no||r.order_no||'Без номера')}</div></div><span>${A.fmtMoney(r.amount)}</span></button>`).join('')}</div>`).join('')||A.emptyState('Нет записей, требующих проверки')}`});api.body.querySelector('[data-pending]').onclick=A.openOperations;api.body.addEventListener('click',e=>{const b=e.target.closest('[data-attention]');if(b)(b.dataset.attention==='orders'?orderDetail:payoutDetail)(b.dataset.recordId);});
+  }
+  A.workbench={
+    data:()=>({me:st.me,workspace:st.workspace||{},favorites:st.favorites||[],tableMode:st.tableMode||{}}),
+    toggleFavorite:id=>{st.favorites||=[];st.favorites=st.favorites.includes(id)?st.favorites.filter(x=>x!==id):[...st.favorites,id];saveWorkbenchPreferences();},
+    toggleTable:key=>{st.tableMode||={};st.tableMode[key]=!st.tableMode[key];render();saveWorkbenchPreferences();},
+    openRecord:record=>{if(!st.me)return;if(record.entity==='orders')orderDetail(record.id);else if(record.entity==='payouts'&&isAdmin())payoutDetail(record.id);else if(record.entity==='reps')repDetail(record.id);else if(['debt_checks','docs'].includes(record.entity)&&isAdmin()){const api=A.sheet({title:record.entity==='docs'?'Обсуждение документа':'Документы сверки',body:'',record});}},
+    refreshWorkspace:async()=>{const own=accountId,{data,error}=await sb.rpc('app_bootstrap');if(error)throw error;if(own!==accountId)throw Error('Учётная запись изменилась');st.workspace=data.github?.workspace||{};},
+    localOperations:()=>queue.map(w=>({label:({insert:'Добавление',update:'Изменение',delete:'Удаление'})[w.op]+' '+(w.table==='payouts'?'выплаты':'заказа'),status:queueBlocked?'needs_review':'pending',createdAt:w.created_at||'',error:queueBlocked?'Проверьте связь и обновите список':null})),
+  };
+  window.addEventListener('scroll',()=>{if(st.me&&!document.querySelector('.sheet')){st.scroll||={};st.scroll[st.tab]=scrollY;saveWorkbenchPreferences();}},{passive:true});
+  $('nav-more').insertAdjacentHTML('beforebegin','<button class="nav-btn work-icon" id="nav-attention" aria-label="Требует внимания" title="Требует внимания">!</button><button class="nav-btn work-icon" id="nav-operations" aria-label="Сохранение изменений" title="Сохранение изменений">↻</button>');
+  $('nav-attention').onclick=openAttention;$('nav-operations').onclick=A.openOperations;
 
   // ---------- офлайн-оболочка ----------
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

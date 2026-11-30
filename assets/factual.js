@@ -59,7 +59,7 @@
     }
     function create() {
       const id = crypto.randomUUID();
-      const api = A.sheet({ title: 'Новая сверка', left: 'Назад', onBack: home, body: `<div class="list">${field('Название', '<input data-factual-title maxlength="120" value="Бумажные долги" required>')}
+      const api = A.sheet({ title: 'Новая сверка', draftKey:'debt-check:new', left: 'Назад', onBack: home, body: `<div class="list">${field('Название', '<input data-factual-title maxlength="120" value="Бумажные долги" required>')}
         ${field('Дата сверки', `<input data-factual-date type="date" value="${text(A.today())}" required>`)}</div>
         <div class="footer-note">Сначала загрузите в программу все документы 1С, включая расходники, возвраты и корректировки.
         Снимок использует текущие остатки накладных. Дата должна быть не раньше последнего загруженного движения.
@@ -70,13 +70,13 @@
         const title = api.body.querySelector('[data-factual-title]').value.trim(), date = api.body.querySelector('[data-factual-date]').value;
         if (!title || !date) return A.toast('Укажите название и дату', true);
         running = true; api.busy(true);
-        try { await call('start_debt_check', { p_id: id, p_title: title, p_as_of: date }); if (live(api)) suppliers(id); }
+        try { await call('start_debt_check', { p_id: id, p_title: title, p_as_of: date }); if (live(api)) {api.markSaved?.(); suppliers(id);} }
         catch (e) { if (live(api)) fail(e); }
         finally { running = false; if (live(api)) api.busy(false); }
       });
     }
     function settings(check, back) {
-      const api=A.sheet({title:'Настройки сверки',left:'Назад',onBack:back,body:`<div class="list">
+      const api=A.sheet({title:'Настройки сверки',draftKey:'debt-check:'+check.id,left:'Назад',onBack:back,body:`<div class="list">
         ${field('Название',`<input data-check-title maxlength="120" value="${text(check.title)}">`)}
         ${field('Комментарий',`<textarea data-check-note maxlength="2000">${text(check.note||'')}</textarea>`)}</div>
         <div class="footer-note">Дата снимка ${text(A.fmtDate(check.as_of))} сохраняется. Суммы меняются в проверке накладных. Удаление обратимо, решения и история остаются.</div>
@@ -89,7 +89,7 @@
         const title=api.body.querySelector('[data-check-title]').value.trim(),note=api.body.querySelector('[data-check-note]').value;
         if(!title)return A.toast('Укажите название',true);
         running=true;api.busy(true);
-        try {await call('update_debt_check',{p_id:check.id,p_version:check.version,p_title:title,p_note:note,p_deleted:deleted});if(live(api)){if(deleted)home();else back();}}
+        try {await call('update_debt_check',{p_id:check.id,p_version:check.version,p_title:title,p_note:note,p_deleted:deleted});if(live(api)){api.markSaved?.();if(deleted)home();else back();}}
         catch(e){if(live(api))fail(e);}finally{running=false;if(live(api))api.busy(false);}
       }
       bind(api,'[data-check-save]',()=>save(!!check.deleted_at));
@@ -127,6 +127,7 @@
           <button class="btn blue" data-factual-export ${done.length ? '' : 'disabled'}>Списки корректировок и РКО в Excel</button>
           <div class="list">${field('Найти поставщика', `<input type="search" data-factual-search aria-label="Найти поставщика в бумажной сверке" placeholder="ФИО, ИП, телефон или сумма" value="${text(query)}">`)}</div>
           <div data-factual-suppliers></div><button class="btn plain" data-factual-home>Все сверки</button>`;
+        A.recordExtras?.(api,{entity:'debt_checks',id:checkId});
         const draw = () => {
           const result = A.rank(query, rows, (s) => ({ names: [s.name, s.ext_key], companies: [s.company], phones: [s.phone], amounts: [s.base] }));
           api.body.querySelector('[data-factual-suppliers]').innerHTML = result.length ? `<div class="list">${result.slice(0,150).map((s) =>
@@ -209,7 +210,7 @@
       }catch(e){if(live(api)){api.body.innerHTML=A.emptyState('Не удалось открыть накладные',e.message)+'<button class="btn plain" data-factual-back>К поставщикам</button>';bind(api,'[data-factual-back]',()=>suppliers(checkId,parentQuery));}}
     }
     function edit(i,s,check,back){
-      const api=A.sheet({title:'Проверка накладной',left:'Назад',onBack:back,body:`<div class="hero"><div class="who">${text(s.name)}</div><div class="amount">№ ${text(i.invoice_no||i.num)}</div><div class="who">${text(A.fmtDate(i.doc_at.slice(0,10)))}</div></div>
+      const api=A.sheet({title:'Проверка накладной',draftKey:'debt-item:'+i.id,left:'Назад',onBack:back,body:`<div class="hero"><div class="who">${text(s.name)}</div><div class="amount">№ ${text(i.invoice_no||i.num)}</div><div class="who">${text(A.fmtDate(i.doc_at.slice(0,10)))}</div></div>
         <div class="footer-note">По базе осталось ${text(money(i.base_open))}. Сумма самой накладной ${text(money(i.invoice_amount))}.
         Указывайте именно оставшийся долг после уже учтённых оплат и возвратов.</div><div class="list">
         ${field('Осталось по факту',`<input data-factual-actual inputmode="decimal" value="${text(i.actual??i.base_open)}" required>`)}
@@ -219,7 +220,7 @@
         <div class="footer-note">В поле РКО вводите только уже выданные наличные, которые ещё не отражены в 1С. Они будут вычтены из суммы обычной корректировки.
         Если долг закрыт возвратом или другой причиной, оставьте РКО равным нулю и напишите причину.</div>
         <button class="btn blue" data-factual-save ${s.stale?'disabled':''}>Сохранить проверку</button><button class="btn plain" data-factual-edit-back>К накладным</button>`});
-      bind(api,'[data-factual-edit-back]',back);let running=false;
+      bind(api,'[data-factual-edit-back]',()=>api.goBack());let running=false;
       bind(api,'[data-factual-save]',async()=>{
         if(running)return;
         try{
@@ -230,7 +231,7 @@
           if(cash>0&&(!v('paid')||v('paid')>check.as_of))throw new Error('Укажите фактическую дату выдачи не позднее даты сверки');
           running=true;api.busy(true);
           await call('review_debt_item',{p_item:i.id,p_version:i.version,p_actual:decimal(actual),p_cash:decimal(cash),p_paid_on:cash>0?v('paid'):null,p_reason:v('reason')||null});
-          if(live(api))back();
+          if(live(api)){api.markSaved?.();back();}
         }catch(e){if(live(api))fail(e);}finally{running=false;if(live(api))api.busy(false);}
       });
     }
@@ -249,7 +250,7 @@
         try{
           if(!api.body.querySelector('[data-factual-verified]').checked)throw new Error('Подтвердите полную проверку поставщика и исходного остатка 1С');
           const residual=decimal(cents(api.body.querySelector('[data-factual-residual]').value));
-          running=true;api.busy(true);await call('confirm_debt_supplier',{p_check:check.id,p_rep:s.rep_id,p_version:s.version,p_residual:residual,p_base_verified:true});if(live(api))back();
+          running=true;api.busy(true);await call('confirm_debt_supplier',{p_check:check.id,p_rep:s.rep_id,p_version:s.version,p_residual:residual,p_base_verified:true});if(live(api)){api.markSaved?.();back();}
         }catch(e){if(live(api))fail(e);}finally{running=false;if(live(api))api.busy(false);}
       });
     }

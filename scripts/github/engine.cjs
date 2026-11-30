@@ -9,6 +9,7 @@ const {decodeSnapshot,restoreDatabase,exportDatabase,encodeSnapshot}=require('./
 const {materialize}=require('./views.cjs');
 const credentials=require('./credentials.cjs');
 const uploads=require('./uploads.cjs');
+const workspace=require('./workspace.cjs');
 async function command(signed,{db,repository,read,store,key,schemaHash,queueToken=null,brokerPublicKey=null,now=Date.now()}){
  const head=await repository.head();
  // read(path, head) обязательно читает этот коммит, не меняющуюся вершину ветки.
@@ -49,6 +50,7 @@ async function command(signed,{db,repository,read,store,key,schemaHash,queueToke
     try{
      if(operation.type==='uploaded')operation=await uploads.assemble(actor,operation,root.extra,{store,key,now,read:path=>read(path,head)});
      if(operation.type==='admin'){const admin=await credentials.admin(db,actor,operation.input,root.extra,{store,queueToken,brokerPublicKey});accessFiles=admin.files;result={ok:true,data:admin.data};}
+     else if(operation.type==='workspace'){const changed=await workspace.execute(db,actor,operation.input,root.extra,{store,now});accessFiles=changed.files;result={ok:true,data:changed.data};}
      else result={ok:true,data:await execute(db,actor,operation)};
      await db.query('reset role');await db.query('release savepoint operation');
     }
@@ -62,7 +64,7 @@ async function command(signed,{db,repository,read,store,key,schemaHash,queueToke
    },
    commit:async({key:operationKey,entry,operationId})=>{
     if(root.extra.credentials)accessFiles.push(...await credentials.syncLinks(db,root.extra,{store,queueToken,brokerPublicKey}));
-    const visible=await materialize(db,{store,profiles:root.extra.profiles,previous:root.extra.views});
+    const visible=await materialize(db,{store,profiles:root.extra.profiles,previous:root.extra.views,workspace:root.extra.workspace});
     const state=await exportDatabase(db);
     const next=await encodeSnapshot(state,{store,key,schemaHash,previous:root,extra:{...root.extra,views:visible.views,ledger:{...ledger,[operationKey]:entry}}});
     next.files.push(...visible.files,...accessFiles);

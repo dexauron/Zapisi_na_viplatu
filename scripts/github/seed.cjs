@@ -19,7 +19,7 @@ async function main(env=process.env){
   await db.query("set timezone='UTC';select set_config('sverka.github_ephemeral','yes',false),set_config('sverka.auth_recovery','yes',false)");
   await db.query('begin isolation level serializable');
   const verified=await M.verify(db,bundle,options);
-  const issued=await C.initialize(db,copy.auth,options),visible=await materialize(db,{store:options.store,profiles:issued.extra.profiles,previous:previous?.extra?.views||{}});
+  const issued=await C.initialize(db,copy.auth,options),visible=await materialize(db,{store:options.store,profiles:issued.extra.profiles,previous:previous?.extra?.views||{},workspace:issued.extra.workspace||{}});
   const current=await B.exportDatabase(db);
   if(S.canonical(current)!==S.canonical(copy.business))throw Error('SEED_CHANGED_SOURCE_ROWS');
   const sourceProof={takenAt:copy.metadata.takenAt,sha256:createHash('sha256').update(source).digest('hex'),census:X.census(copy)};

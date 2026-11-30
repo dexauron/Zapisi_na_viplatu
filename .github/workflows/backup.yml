@@ -1,4 +1,5 @@
-# Ночная выгрузка рабочих таблиц → Excel + JSON, в архиве 7z с паролем.
+# Ночная копия GitHub: только зашифрованные файлы и SHA исходного коммита.
+# В прежнем режиме Supabase: Excel + JSON в архиве 7z с паролем.
 # Репозиторий публичный, поэтому архив зашифрован; хранится 30 дней во вкладке Actions → этот запуск → Artifacts.
 # Нужны секреты (Settings → Secrets and variables → Actions → Secrets):
 #   SUPABASE_SECRET_KEY — секретный ключ sb_secret_… (Supabase → Project Settings → API Keys);
@@ -15,6 +16,7 @@ permissions:
 
 jobs:
   backup:
+    if: vars.SVERKA_STORAGE_MODE != 'github'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,5 +48,31 @@ jobs:
         with:
           name: sverka-backup
           path: sverka-backup-*.7z
+          retention-days: 30
+          if-no-files-found: error
+
+  github-backup:
+    if: vars.SVERKA_STORAGE_MODE == 'github'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: github-data
+          path: encrypted-store
+          persist-credentials: false
+      - name: Архив зашифрованной базы
+        shell: bash
+        run: |
+          test -s encrypted-store/data/v1/state.enc
+          git -C encrypted-store rev-parse HEAD > encrypted-store/snapshot-commit.txt
+          tar -czf sverka-github-backup.tar.gz -C encrypted-store data/v1 snapshot-commit.txt
+          sha256sum sverka-github-backup.tar.gz > sverka-github-backup.tar.gz.sha256
+          echo "Зашифрованная копия сохранена. Для восстановления нужен отдельный ключ базы." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sverka-github-backup
+          path: |
+            sverka-github-backup.tar.gz
+            sverka-github-backup.tar.gz.sha256
           retention-days: 30
           if-no-files-found: error

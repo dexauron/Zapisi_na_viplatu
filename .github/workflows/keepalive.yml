@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   ping:
+    if: vars.SVERKA_STORAGE_MODE != 'github'
     runs-on: ubuntu-24.04
     steps:
       - name: Запрос к базе

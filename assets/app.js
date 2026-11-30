@@ -1657,6 +1657,31 @@
     show(row('Сайт (GitHub)', 'проверяю…'));
     const site = await measure2(new URL('app.html', location.href).href);
     rows.push(row('Сайт (GitHub)', res(site), site.ok));
+    if (window.APP_CONFIG.STORAGE_MODE === 'github') {
+      show(row('Хранилище (GitHub)', 'проверяю…'));
+      const head = await measure2(`https://api.github.com/repos/${window.APP_CONFIG.GITHUB_REPO}/git/ref/heads/github-data`);
+      rows.push(row('Хранилище (GitHub)', res(head), head.ok));
+      if (!st.me) {
+        show();
+        note.textContent = head.ok ? 'Хранилище отвечает. Если войти не удаётся, сообщите администратору текст ошибки на форме входа.'
+          : 'Хранилище недоступно. Передайте администратору результаты этой проверки.';
+        return;
+      }
+      show(row('Рабочие данные', 'проверяю…'));
+      const started = performance.now();
+      try {
+        const { data, error } = await sb.rpc('app_bootstrap');
+        if (error) throw error;
+        if (!data?.me) throw new Error('Не получен профиль пользователя');
+        rows.push(row('Рабочие данные', `Получены за ${sec(performance.now() - started)}`, true));
+        note.textContent = 'Рабочие данные получены из GitHub.';
+      } catch (error) {
+        rows.push(row('Рабочие данные', humanError(error), false));
+        note.textContent = 'Рабочие данные загрузить не удалось. Передайте администратору результаты этой проверки.';
+      }
+      show();
+      return;
+    }
     show(row('Сервер входа', 'проверяю…'));
     const { SUPABASE_URL, SUPABASE_KEY } = window.APP_CONFIG;
     const small = await measure2(`${SUPABASE_URL}/auth/v1/health`, { headers: { apikey: SUPABASE_KEY } });

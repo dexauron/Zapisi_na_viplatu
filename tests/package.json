@@ -5,6 +5,8 @@
     "test": "node --test *.test.cjs && node ui-payouts.cjs && node ui-search.cjs"
   },
   "devDependencies": {
-    "jsdom": "27.0.1"
+    "fake-indexeddb": "^6.2.4",
+    "jsdom": "27.0.1",
+    "pg": "8.23.1"
   }
 }

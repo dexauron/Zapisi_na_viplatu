@@ -5,4 +5,8 @@
 window.APP_CONFIG = {
   SUPABASE_URL: 'https://<project-ref>.supabase.co',
   SUPABASE_KEY: 'sb_publishable_…',
+  STORAGE_MODE: 'supabase',
+  GITHUB_REPO: 'dexauron/Zapisi_na_viplatu',
+  GITHUB_STORE: '',
+  CODE_VERSION: 'local',
 };

@@ -158,6 +158,7 @@
     document.body.classList.add('app-on');
     $('login').classList.add('hidden');
     renderTabs(); render(); offlineBar();
+    if(window.APP_CONFIG.GITHUB_PREVIEW)sb.status('');
   }
   function showLogin(message = '') {
     $('boot-error').hidden = true;
@@ -1337,7 +1338,7 @@
   // =====================================================================
   // ЗАПИСЬ ДАННЫХ: работа без сети, кэш, отмена действия
   // =====================================================================
-  const QKEY = 'sverka-queue', CKEY = 'sverka-cache';
+  const QKEY = 'sverka-queue', CKEY = window.APP_CONFIG.GITHUB_PREVIEW?'sverka-cache-preview:'+window.APP_CONFIG.GITHUB_STORE:'sverka-cache';
   // crypto.randomUUID нет в старых iOS/Android — запасной вариант на getRandomValues
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
   const isNetErr = (e) => !navigator.onLine || e?.status === 0 || e?.name === 'AbortError' ||
@@ -2660,7 +2661,9 @@
           const payload = { action: 'update', user_id: s.user_id, full_name: v('full_name') };
           if (!self) payload.role = v('role');
           if (v('password')) payload.password = v('password');
-          const d = await staffCall(payload); if (d.staff) Object.assign(s, d.staff);
+          const d = await staffCall(payload);
+          if(d.reauthRequired){api.close();await signOutClean('Пароль изменён. Войдите с новым паролем.');return;}
+          if (d.staff) Object.assign(s, d.staff);
           if (self) st.me.full_name = s.full_name;
         } else {
           const d = await staffCall({ action: 'create', login: v('login'), full_name: v('full_name'), password: v('password'), role: v('role') });
@@ -2687,6 +2690,7 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   window.addEventListener('focus', () => refresh());
   setInterval(() => refresh(true), 60000);
+  window.addEventListener('sverka-github-confirmed',()=>refresh(true));
 
   // ---------- офлайн-оболочка ----------
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -1,0 +1,9 @@
+{
+  "name": "sverka-github-worker",
+  "private": true,
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "csv-parse": "^6.1.0",
+    "pg": "8.23.1"
+  }
+}

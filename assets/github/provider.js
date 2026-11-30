@@ -10,8 +10,8 @@ class Provider{
   this.session=session;this.createQueue=createQueue;this.queues=new WeakMap();this.inFlight=new Map();
  }
  async load(tables=[]){return this.session.snapshot(tables);}
- async binding(){
-  const current=this.session.require();await this.session.refresh();this.check(current);
+ async binding({refresh=true}={}){
+  const current=this.session.require();if(refresh)await this.session.refresh();this.check(current);
   let queue=this.queues.get(current);
   if(!queue){
    queue=this.createQueue(current.profile);
@@ -32,7 +32,7 @@ class Provider{
  dispatch(id){return this.run(id,true);}
  checkResult(id){return this.run(id,false);}
  async run(id,send){
-  const {current,queue}=await this.binding(),key=current.profile.id+':'+current.profile.epoch+':'+this.session.generation+':'+id+':'+(send?'send':'check');
+  const {current,queue}=await this.binding({refresh:send}),key=current.profile.id+':'+current.profile.epoch+':'+this.session.generation+':'+id+':'+(send?'send':'check');
   if(this.inFlight.has(key))return this.inFlight.get(key);
   const work=(async()=>{
    // После потери ответа повторяется прежний UUID, а не новое действие.

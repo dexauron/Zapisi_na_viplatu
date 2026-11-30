@@ -621,3 +621,7 @@ button.per-arr:active { background: var(--fill); }
 .factual-item { display:flex; flex-direction:column; text-align:left; flex:1; min-width:0; padding:10px 0; border:0; background:transparent; color:var(--label); font:inherit; cursor:pointer; }
 .factual-item .t, .factual-item .s { display:block; overflow-wrap:anywhere; }
 .factual-item .s { color:var(--label2); font-size:13px; margin-top:4px; }
+
+.github-status{display:none;position:fixed;z-index:180;top:calc(env(safe-area-inset-top) + 58px);left:12px;right:12px;margin:auto;max-width:650px;padding:12px 16px;background:var(--bg);color:var(--label);border:1px solid var(--sep);border-radius:14px;box-shadow:0 4px 18px var(--sep);font-size:14px;text-align:center;pointer-events:none}
+.github-status.show{display:block}
+.github-status.warn{color:var(--red)}

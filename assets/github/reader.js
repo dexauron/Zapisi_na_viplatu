@@ -9,17 +9,30 @@ class Reader{
  constructor({store,profile,head,read}){
   if(!/^[a-zA-Z0-9_-]{1,80}$/.test(store||'')||!/^[a-f0-9-]{36}$/i.test(profile?.id||'')||!Number.isSafeInteger(profile.epoch)||profile.epoch<1||typeof head!=='function'||typeof read!=='function')throw P.error('INVALID_READER_CONFIG');
   if(P.un64(profile.readKey,32).length!==32)throw P.error('INVALID_READER_CONFIG');this.store=store;this.profile={...profile};this.head=head;this.read=read;
-  this.current=null;this.revision=0;this.tables=new Map();this.generation=0;
+  this.current=null;this.revision=0;this.tables=new Map();this.rawTables=new Map();this.parts=new Map();this.generation=0;
  }
  async open(envelope,audience,revision){
   const c={format:FORMAT,store:this.store,audience,revision};
   if(!envelope||envelope.alg!=='AES-256-GCM'||Object.keys(c).some(k=>envelope[k]!==c[k])||!Number.isSafeInteger(revision)||revision<1)throw P.error('INVALID_VIEW');
-  return P.openKey({v:1,iv:envelope.iv,data:envelope.ciphertext},this.profile.readKey,c);
+  return this.inflate(await P.openKey({v:1,iv:envelope.iv,data:envelope.ciphertext},this.profile.readKey,c));
+ }
+ async inflate(part){
+  if(part?.compression==='gzip'){
+    const bytes=P.un64(part.data,64*1024*1024);let text;
+    if(typeof require==='function')text=require('node:zlib').gunzipSync(bytes,{maxOutputLength:64*1024*1024}).toString('utf8');
+    else{
+     const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(),chunks=[];let size=0;
+     for(;;){const result=await stream.read();if(result.done)break;size+=result.value.length;if(size>64*1024*1024){await stream.cancel();throw P.error('INVALID_VIEW');}chunks.push(result.value);}
+     const all=new Uint8Array(size);let offset=0;for(const chunk of chunks){all.set(chunk,offset);offset+=chunk.length;}text=new TextDecoder('utf-8',{fatal:true}).decode(all);
+   }
+    part=JSON.parse(text);
+  }
+  return part;
  }
  async refresh(){
   const generation=++this.generation;
   // При ошибке обновления прежний набор не выдаётся за проверенное актуальное состояние.
-  this.current=null;this.tables.clear();
+  this.current=null;this.tables.clear();this.rawTables.clear();
   const head=await this.head();if(!SHA.test(head))throw P.error('INVALID_HEAD');
   const envelope=await this.read('data/v1/views/'+this.profile.id+'.enc',head);
   const view=await this.open(envelope,this.profile.id,envelope?.revision);
@@ -41,21 +54,25 @@ class Reader{
   }
   this.current={head,view,generation};return {head,revision:this.revision,bootstrap:clone(view.bootstrap),identity:view.identity?clone(view.identity):null};
  }
- async table(name){
+ async table(name,{raw=false}={}){
   const current=this.current;if(!current)throw P.error('VIEW_NOT_READY');
   if(!Object.hasOwn(current.view.tables,name))throw P.error('ACCESS_DENIED');
+  if(this.rawTables.has(name))return raw?clone(this.rawTables.get(name)):this.rawTables.get(name).map(JSON.parse);
   if(this.tables.has(name))return clone(this.tables.get(name));
-  const rows=[];
-  for(const id of current.view.tables[name]){
-   const c=current.view.chunks[id];if(c.empty===true)continue;
-   const part=await this.open(await this.read(c.path,current.head),c.audience,c.revision);
+  const parts=await Promise.all(current.view.tables[name].map(async id=>{
+   const c=current.view.chunks[id];if(c.empty===true)return [];
+   const key=c.audience+':'+c.revision+':'+c.hash;
+   if(this.parts.has(key))return this.parts.get(key);
+   let part=await this.open(await this.read(c.path,current.head),c.audience,c.revision);
    if(!Array.isArray(part)||part.some(v=>typeof v!=='string'))throw P.error('INVALID_VIEW');
-   for(const value of part){const row=JSON.parse(value);if(!row||typeof row!=='object'||Array.isArray(row))throw P.error('INVALID_VIEW');rows.push(row);}
-  }
+   const rows=part.map(value=>{const row=JSON.parse(value);if(!row||typeof row!=='object'||Array.isArray(row))throw P.error('INVALID_VIEW');return row;});
+   this.parts.set(key,part);return part;
+  }));
+  const rows=parts.flat();
   if(current!==this.current||current.generation!==this.generation)throw P.error('VIEW_SUPERSEDED');
-  this.tables.set(name,rows);return clone(rows);
+  this.rawTables.set(name,rows);return raw?clone(rows):rows.map(JSON.parse);
  }
- close(){this.generation++;this.current=null;this.tables.clear();}
+ close(){this.generation++;this.current=null;this.tables.clear();this.rawTables.clear();this.parts.clear();}
 }
 if(typeof module==='object'&&module.exports)module.exports={Reader};else root.SverkaGitReader={Reader};
 })(typeof window==='object'?window:globalThis);

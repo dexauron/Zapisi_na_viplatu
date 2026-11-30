@@ -5,12 +5,14 @@
 const node=typeof module==='object'&&module.exports;
 const P=node?require('./protocol.js'):root.SverkaGitProtocol;
 const V=node?require('./vault.js'):root.SverkaGitVault;
+const A=node?require('./access.js'):root.SverkaGitAccess;
 const Reader=(node?require('./reader.js'):root.SverkaGitReader).Reader;
 const clone=x=>JSON.parse(JSON.stringify(x));
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 function identity(view){
  // Совместимость прежних наборов сотрудников. ID ключа не используется как user.id.
  const value=view.identity??(view.bootstrap?.me?{kind:'staff',user:{id:view.bootstrap.me.user_id}}:null);
+ if(value&&['link','shared'].includes(value.kind)&&value.user===null)return {kind:value.kind,user:null};
  if(!value||!['staff','rep'].includes(value.kind)||!UUID.test(value.user?.id||''))throw P.error('INVALID_SESSION_IDENTITY');
  if(value.kind==='staff'&&(view.bootstrap?.me?.user_id!==value.user.id||view.bootstrap.me.active!==true))throw P.error('ACCESS_DENIED');
  if(value.user.email!==undefined&&value.user.email!==null&&(typeof value.user.email!=='string'||value.user.email.length>254))throw P.error('INVALID_SESSION_IDENTITY');
@@ -37,7 +39,8 @@ class Session{
    const path=await loginPath(this.store,login),head=await this.head();
    if(!/^[a-f0-9]{40}$/.test(head))throw P.error('INVALID_HEAD');
    const envelope=await this.read(path,head);
-   const profile=await V.unlock(envelope,password,{store:this.store,actor:envelope?.audience??envelope?.actor,epoch:envelope?.revision??envelope?.epoch});
+   const unlock=envelope?.format===A?.FORMAT?A.unlock:V.unlock;
+   const profile=await unlock(envelope,password,{store:this.store,actor:envelope?.audience??envelope?.actor,epoch:envelope?.revision??envelope?.epoch});
    if(generation!==this.generation)throw P.error('SESSION_CHANGED');
    // Пакет и начальный набор читаются из одного принятого коммита.
    reader=new Reader({store:this.store,profile,head:async()=>head,read:this.read});
@@ -48,6 +51,24 @@ class Session{
    this.emit('SIGNED_IN');if(generation!==this.generation)throw P.error('SESSION_CHANGED');
    return {...this.info(),bootstrap:clone(view.bootstrap)};
   }catch(e){reader?.close();throw e;}
+ }
+ async resume(profile,{head=null}={}){
+  this.signOut();const generation=this.generation;
+  const pinned=head||await this.head();
+  const reader=new Reader({store:this.store,profile,head:async()=>pinned,read:this.read});
+  try{
+   const view=await reader.refresh();reader.head=this.head;
+   if(generation!==this.generation)throw P.error('SESSION_CHANGED');
+   if(!view.bootstrap)throw P.error('ACCESS_DENIED');
+   this.current={profile,reader,identity:identity(view),bootstrap:view.bootstrap,expiresAt:this.now()+this.lifetimeMs,work:Promise.resolve()};
+   this.emit('SIGNED_IN');return {...this.info(),bootstrap:clone(view.bootstrap)};
+  }catch(e){reader.close();throw e;}
+ }
+ async access(kind,secret){
+  const path=await A.path(this.store,kind,secret),head=await this.head(),envelope=await this.read(path,head);
+  const password=kind==='refresh'?await P.hash({purpose:'sverka-refresh-v1',token:secret}):secret;
+  const profile=await V.unlock(envelope,password,{store:this.store,actor:envelope?.audience,epoch:envelope?.revision});
+  return this.resume(profile,{head});
  }
  require(){
   if(!this.current)throw P.error('SESSION_REQUIRED');
@@ -67,17 +88,17 @@ class Session{
    const view=await c.reader.refresh();
    if(c!==this.current)throw P.error('SESSION_CHANGED');this.require();
    const nextIdentity=identity(view);
-   if(nextIdentity.user.id!==c.identity.user.id||nextIdentity.kind!==c.identity.kind)throw P.error('SESSION_IDENTITY_CHANGED');
-   c.identity=nextIdentity;c.bootstrap=view.bootstrap;return view;
+   if(nextIdentity.user?.id!==c.identity.user?.id||nextIdentity.kind!==c.identity.kind)throw P.error('SESSION_IDENTITY_CHANGED');
+   c.identity=nextIdentity;c.bootstrap=view.bootstrap;c.expiresAt=this.now()+this.lifetimeMs;return view;
   }catch(e){if(c===this.current)this.signOut();throw e;}
  }
  async refresh(){return this.readWork(async c=>clone((await this.refreshCurrent(c)).bootstrap));}
- async snapshot(names=[]){
+ async snapshot(names=[],{raw=false}={}){
   if(!Array.isArray(names)||names.length>20||new Set(names).size!==names.length||names.some(n=>typeof n!=='string'||!/^[a-z_][a-z0-9_]{0,62}$/.test(n)))throw P.error('INVALID_TABLES');
   return this.readWork(async c=>{
    const view=await this.refreshCurrent(c);
    try{
-    const entries=await Promise.all(names.map(async name=>[name,await c.reader.table(name)]));
+    const entries=await Promise.all(names.map(async name=>[name,await c.reader.table(name,{raw})]));
     return {head:view.head,revision:view.revision,identity:clone(c.identity),bootstrap:clone(view.bootstrap),tables:Object.fromEntries(entries)};
    }catch(e){if(c===this.current)this.signOut();throw e;}
   });

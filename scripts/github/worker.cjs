@@ -4,6 +4,7 @@ const {readFile,readdir}=require('node:fs/promises');
 const {join}=require('node:path');
 const {createHash}=require('node:crypto');
 const P=require('../../assets/github/protocol.js');
+const {createPublicKey}=require('node:crypto');
 const {connect}=require('./github.cjs');
 const {drain}=require('./inbox.cjs');
 const {command}=require('./engine.cjs');
@@ -25,8 +26,13 @@ async function main(env=process.env){
  await db.connect();
  try{
   await db.query("select set_config('sverka.github_ephemeral','yes',false)");
-  const hash=await schemaHash();let transient=false;
-  const result=await drain({...api,privateKey,store,execute:signed=>command(signed,{...api,db,store,key,schemaHash:hash}),onError:()=>{transient=true;}});
+  const hash=await schemaHash(),brokerPublicKey=createPublicKey({key:privateKey,format:'jwk'}).export({format:'jwk'});let transient=false;
+  const result={processed:0,invalid:0,pending:0},started=Date.now();
+  for(let batch=0;batch<100&&Date.now()-started<11*60*1000;batch++){
+   const current=await drain({...api,privateKey,store,execute:signed=>command(signed,{...api,db,store,key,schemaHash:hash,queueToken:env.SVERKA_INBOX_TOKEN||null,brokerPublicKey}),onError:()=>{transient=true;}});
+   for(const name of Object.keys(result))result[name]+=current[name];
+   if(current.pending||current.processed+current.invalid<20)break;
+  }
   // Только счётчики. Даже текст отклонённого запроса и SQL-ошибки остаётся закрытым.
   console.log(JSON.stringify(result));if(transient)throw P.error('QUEUE_RETRY_REQUIRED');
  }finally{await db.end();}

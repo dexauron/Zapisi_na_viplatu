@@ -44,5 +44,6 @@ jobs:
           SVERKA_STORE: ${{ vars.SVERKA_STORE }}
           SVERKA_STATE_KEY: ${{ secrets.SVERKA_STATE_KEY }}
           SVERKA_BROKER_PRIVATE_KEY: ${{ secrets.SVERKA_BROKER_PRIVATE_KEY }}
+          SVERKA_INBOX_TOKEN: ${{ secrets.SVERKA_INBOX_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/github/worker.cjs

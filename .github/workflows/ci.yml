@@ -26,7 +26,9 @@ jobs:
         with:
           node-version: 22
       - name: Синтаксис JS
-        run: for f in assets/*.js assets/github/*.js assets/github/*.cjs scripts/github/*.cjs; do node --check "$f"; done
+        run: for f in assets/*.js assets/github/*.js assets/github/*.mjs assets/github/*.cjs scripts/github/*.cjs; do node --check "$f"; done
+      - name: Зависимости обработчика
+        run: npm ci --prefix scripts/github --ignore-scripts
       - name: Разбор 1С, статусы выплат, даты и очередь
         run: node --test tests/*.test.cjs
       - name: Зависимости проверок экранов
@@ -52,6 +54,8 @@ jobs:
           fi
 
   database:
+    env:
+      PGOPTIONS: '-c sverka.github_write_allowed=test-only'
     name: База — миграции и тесты прав
     runs-on: ubuntu-24.04
     steps:
@@ -69,11 +73,17 @@ jobs:
         with:
           node-version: 22
       - name: Зависимости обработчика GitHub
-        run: npm ci --prefix tests --ignore-scripts
+        run: |
+          npm ci --prefix scripts/github --ignore-scripts
+          npm ci --prefix tests --ignore-scripts
       - name: Подписанные команды и восстановление шифрованной базы
         env:
           DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
         run: node tests/github-db.cjs
+      - name: Страницы с новым источником, прежние пароли и зашифрованные подтверждения
+        env:
+          DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+        run: node tests/github-client-db.cjs
       # Полное восстановление Auth — отдельная административная процедура копии,
       # а не расширение прав обычного обработчика.
       - name: Полная копия Auth на одноразовой административной БД

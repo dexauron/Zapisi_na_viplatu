@@ -4,6 +4,7 @@
 #   2) тесты прав *_test.sql: ни одной строки «FAIL».
 # Использование: DB_URL=postgresql://... supabase/tests/run.sh
 set -euo pipefail
+export PGOPTIONS="${PGOPTIONS:-} -c sverka.github_write_allowed=test-only"
 DB_URL="${DB_URL:-postgresql://postgres:postgres@127.0.0.1:54322/postgres}"
 cd "$(dirname "$0")"
 

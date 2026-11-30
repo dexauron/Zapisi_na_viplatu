@@ -27,6 +27,8 @@ jobs:
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+          SVERKA_STORE: ${{ vars.SVERKA_STORE }}
+          SVERKA_STORAGE_MODE: ${{ vars.SVERKA_STORAGE_MODE }}
         run: |
           # убрать случайные пробелы, переносы и хвост «/» или «/rest/v1» при вставке
           SUPABASE_URL=$(printf '%s' "$SUPABASE_URL" | tr -d '[:space:]' | sed -E 's#/rest/v1/?$##; s#/+$##')
@@ -44,7 +46,7 @@ jobs:
           v="${GITHUB_SHA::8}"
           sed -i -E "s#(src|href)=\"(assets/[^\"?]+|vendor/[^\"?]+|manifest\.webmanifest)\"#\1=\"\2?v=$v\"#g" _site/*.html
           sed -i "s#vendor/xlsx.core.min.js'#vendor/xlsx.core.min.js?v=$v'#" _site/assets/common.js
-          printf "window.APP_CONFIG = {\n  SUPABASE_URL: '%s',\n  SUPABASE_KEY: '%s',\n};\n" "$SUPABASE_URL" "$SUPABASE_PUBLISHABLE_KEY" > _site/assets/config.js
+          node scripts/github/build-config.cjs > _site/assets/config.js
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

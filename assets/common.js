@@ -29,12 +29,13 @@
   } } };
   // Страницы по ссылке (кабинет ТП, общий график) всегда работают как гость: даже если в этом браузере
   // выполнен вход в приложение, сохранённая сессия сотрудника не должна подменять доступ по ссылке.
-  const sb = window.APP_ANON
+  const githubMode = window.APP_CONFIG.STORAGE_MODE === 'github';
+  const sb = githubMode ? new window.SverkaGitClient.Client(window.APP_CONFIG,{anon:!!window.APP_ANON}) : window.APP_ANON
     ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { ...clientOptions, auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } })
     : window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, clientOptions);
   // Кабинет представителя по логину: обычная сессия (на странице со ссылкой основной клиент — анонимный)
   let repSb = null;
-  const repClient = () => repSb || (repSb = window.APP_ANON ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, clientOptions) : sb);
+  const repClient = () => repSb || (repSb = window.APP_ANON ? (githubMode ? new window.SverkaGitClient.Client(window.APP_CONFIG) : window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, clientOptions)) : sb);
 
   // ---------- форматирование ----------
   const money = new Intl.NumberFormat('ru-RU', { style: 'currency', currency: 'RUB', minimumFractionDigits: 2 });

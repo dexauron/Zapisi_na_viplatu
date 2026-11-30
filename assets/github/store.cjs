@@ -86,10 +86,12 @@ class Repository {
       filePath(f.path); if (seen.has(f.path)) throw fail('DUPLICATE_PATH'); seen.add(f.path);
       context(f.envelope.store, f.envelope.audience, f.envelope.revision);
       const raw = f.envelope.format === KEY_FORMAT;
-      if ((!raw && (f.envelope.format !== FORMAT || f.envelope.kdf !== 'PBKDF2-SHA256' || f.envelope.iterations !== 600000)) || f.envelope.alg !== 'AES-256-GCM') throw fail('INVALID_ENVELOPE');
+      const bcrypt = f.envelope.format === 'sverka.github.bcrypt.v1';
+      if(bcrypt&&(!f.path.startsWith('data/v1/access/')||!/^\$2[aby]\$(?:0[6-9]|1[0-4])\$[./A-Za-z0-9]{22}$/.test(f.envelope.bcryptSalt||'')))throw fail('INVALID_ENVELOPE');
+      if ((!raw && ((!bcrypt&&f.envelope.format !== FORMAT) || f.envelope.kdf !== (bcrypt?'BCRYPT-PBKDF2-SHA256':'PBKDF2-SHA256') || f.envelope.iterations !== 600000)) || f.envelope.alg !== 'AES-256-GCM') throw fail('INVALID_ENVELOPE');
       if (!raw) bytes64(f.envelope.salt, 16);
       bytes64(f.envelope.iv, 12); if (bytes64(f.envelope.ciphertext).length < 16) throw fail('INVALID_ENVELOPE');
-      const fields = raw ? ['format','store','audience','revision','alg','iv','ciphertext'] : ['format','store','audience','revision','alg','kdf','iterations','salt','iv','ciphertext'];
+      const fields = raw ? ['format','store','audience','revision','alg','iv','ciphertext'] : ['format','store','audience','revision','alg','kdf','iterations','salt','iv','ciphertext',...(bcrypt?['bcryptSalt']:[])];
       if (Object.keys(f.envelope).some(k => !fields.includes(k))) throw fail('UNEXPECTED_FIELD');
     }
     // Передача вложенного содержимого через Trees API вместо одного запроса на файл.

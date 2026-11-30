@@ -1,6 +1,7 @@
 // Персональные наборы для чтения без ожидания Actions. Права определяет PostgreSQL.
 'use strict';
 const {createHmac}=require('node:crypto');
+const {gzipSync}=require('node:zlib');
 const P=require('../../assets/github/protocol.js'),S=require('../../assets/github/store.cjs');
 const {actorContext,execute,TABLES}=require('./postgres.cjs');
 const hash=(key,value)=>createHmac('sha256',P.un64(key,32)).update('sverka-view-v1\0').update(S.canonical(value)).digest('hex');
@@ -15,6 +16,11 @@ async function materialize(db,{store,profiles,previous={}}){
     const role=await actorContext(db,profile);await db.query('reset role');
     const name=profile.kind==='staff'?'app_bootstrap':profile.kind==='rep'?'my_rep_data':profile.kind==='link'?'get_rep_data':'get_payout_schedule';
     bootstrap=await execute(db,profile,{type:'rpc',name});await db.query('reset role');
+    if(profile.kind==='staff'&&role==='admin'){
+     bootstrap.github={};
+     for(const [key,name]of [['sharedLinkToken','shared_link_token'],['summary','summary_stats'],['openInvoices','open_invoices'],['debtChecks','get_debt_check']]){bootstrap.github[key]=await execute(db,profile,{type:'rpc',name});await db.query('reset role');}
+     bootstrap.github.asOf=(await db.query('select current_date::text as day')).rows[0].day;
+    }
     // Идентификатор подписанта отличается от UUID существующей учётной записи.
     // Пользовательская привязка берётся только из проверенного серверного профиля.
     identity={kind:profile.kind,user:null};
@@ -50,13 +56,16 @@ async function materialize(db,{store,profiles,previous={}}){
    if(data.length===0){chunks[id]={empty:true,hash:digest};continue;}
    const revision=(prior?.revision||0)+1,audience=profile.id+'_'+id,path='data/v1/views/'+audience+'.enc';
    chunks[id]={path,audience,revision,hash:digest};
-   files.push({path,envelope:await S.sealKey(data,profile.readKey,{store,audience,revision})});
+   const bytes=Buffer.from(S.canonical(data));
+   const payload=bytes.length>4096?{compression:'gzip',data:gzipSync(bytes).toString('base64')}:data;
+   files.push({path,envelope:await S.sealKey(payload,profile.readKey,{store,audience,revision})});
   }
   const data={actor:profile.id,epoch:profile.epoch,revoked,identity,bootstrap:bootstrap??null,tables,chunks},digest=hash(profile.readKey,data);
   if(old?.hash===digest&&old.epoch===profile.epoch){views[profile.id]=old;continue;}
   const revision=(old?.revision||0)+1,path='data/v1/views/'+profile.id+'.enc';
   views[profile.id]={path,revision,epoch:profile.epoch,hash:digest,chunks};
-  files.push({path,envelope:await S.sealKey(data,profile.readKey,{store,audience:profile.id,revision})});
+  const bytes=Buffer.from(S.canonical(data)),payload=bytes.length>128*1024?{compression:'gzip',data:gzipSync(bytes).toString('base64')}:data;
+  files.push({path,envelope:await S.sealKey(payload,profile.readKey,{store,audience:profile.id,revision})});
  }
  return {files,views};
 }

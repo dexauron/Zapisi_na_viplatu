@@ -8,7 +8,7 @@ function connect({repo,token,branch='github-data',fetch:transport=globalThis.fet
   if(!path.startsWith('/repos/'+repo+'/')||path.includes('..')||/[\r\n]/.test(path))throw P.error('INVALID_API_PATH');
   return transport('https://api.github.com'+path,{...options,redirect:'error',signal:AbortSignal.timeout(30000),headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',Authorization:'Bearer '+token,'Content-Type':'application/json'}});
  }
- const repository=new Repository({repo,branch,request}),trees=new Map();
+ const repository=new Repository({repo,branch,request}),trees=new Map(),blobs=new Map();let cacheBytes=0;
  async function read(path,head){
   if(!/^data\/v1\/[a-zA-Z0-9_/-]+\.enc$/.test(path)||!/^[a-f0-9]{40}$/.test(head))throw P.error('INVALID_READ');
   if(!trees.has(head)){
@@ -18,9 +18,12 @@ function connect({repo,token,branch='github-data',fetch:transport=globalThis.fet
   }
   const file=trees.get(head).get(path);if(!file)throw P.error('STATE_NOT_FOUND');
   if(file.size>64*1024*1024)throw P.error('STATE_TOO_LARGE');
+  if(blobs.has(file.sha)){const cached=blobs.get(file.sha);blobs.delete(file.sha);blobs.set(file.sha,cached);return cached.value;}
   const blob=await repository.api('/git/blobs/'+file.sha);
   if(blob.encoding!=='base64')throw P.error('INVALID_BLOB');
-  try{return JSON.parse(Buffer.from(blob.content,'base64').toString('utf8'));}catch{throw P.error('INVALID_BLOB');}
+  try{const text=Buffer.from(blob.content,'base64').toString('utf8'),value=JSON.parse(text),size=Buffer.byteLength(text);
+   if(size<=32*1024*1024){blobs.set(file.sha,{value,size});cacheBytes+=size;while(cacheBytes>64*1024*1024&&blobs.size){const oldest=blobs.keys().next().value;cacheBytes-=blobs.get(oldest).size;blobs.delete(oldest);}}
+   return value;}catch{throw P.error('INVALID_BLOB');}
  }
  async function* list(){
   // Сначала собрать номера: закрытие Issue во время пагинации сдвигает следующие страницы.

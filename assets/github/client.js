@@ -1,0 +1,279 @@
+// Совместимый источник для существующих экранов; успех записи только после зашифрованной квитанции.
+(function(root){
+'use strict';
+const P=root.SverkaGitProtocol,UUID=/^[a-f0-9-]{36}$/i;
+const clone=value=>JSON.parse(JSON.stringify(value));
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const readonly=new Set(['rep_history','summary_stats','open_invoices','docs_stats','find_invoices','search_invoices','check_supplier_balances','get_debt_check','export_debt_check','debt_check_history']);
+const deps={rep_history:['orders','payouts','docs'],summary_stats:['docs'],open_invoices:['docs','payouts'],docs_stats:['docs'],find_invoices:['docs','payouts'],search_invoices:['docs','payouts'],check_supplier_balances:['docs','reps'],get_debt_check:['docs','reps','debt_checks','debt_check_suppliers','debt_check_items'],export_debt_check:['docs','reps','debt_checks','debt_check_suppliers','debt_check_items'],debt_check_history:['reps','debt_check_items','debt_check_events']};
+function human(error){
+ const code=error?.code||'';
+ const labels={PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
+ return {...error,code,message:labels[code]||error?.message||code||'Не удалось выполнить действие'};
+}
+class Query{
+ constructor(client,operation){this.client=client;this.operation=operation;this.promise=null;this.owner=client.session.info()?.user?.id||null;}
+ select(columns='*'){this.operation.columns=columns;return this;}
+ insert(row){this.operation.action='insert';this.operation.row=clone(row);return this;}
+ update(row){this.operation.action='update';this.operation.row=clone(row);return this;}
+ delete(){this.operation.action='delete';return this;}
+ upsert(row,options={}){this.operation.action='upsert';this.operation.row=clone(row);this.operation.onConflict=String(options.onConflict||'id').split(',').map(s=>s.trim());return this;}
+ filter(column,op,value){(this.operation.filters??=[]).push({column,op,value});return this;}
+ eq(c,v){return this.filter(c,'eq',v);}neq(c,v){return this.filter(c,'neq',v);}gte(c,v){return this.filter(c,'gte',v);}gt(c,v){return this.filter(c,'gt',v);}lte(c,v){return this.filter(c,'lte',v);}lt(c,v){return this.filter(c,'lt',v);}in(c,v){return this.filter(c,'in',v);}is(c,v){return this.filter(c,'is',v);}
+ order(column,options={}){(this.operation.order??=[]).push({column,ascending:options.ascending!==false});return this;}
+ limit(n){this.operation.limit=n;return this;}
+ range(from,to){this.operation.offset=from;this.operation.limit=to-from+1;return this;}
+ single(){this.operation.single=true;return this;}maybeSingle(){this.operation.maybeSingle=true;return this;}
+ abortSignal(signal){this.signal=signal;return this;}
+ setHeader(name,value){if(name.toLowerCase()==='authorization')this.authorization=value;return this;}
+ then(ok,bad){
+  if(!this.promise)this.promise=this.run();return this.promise.then(ok,bad);
+ }
+ async run(){
+  try{
+   const data=await this.client.run(this.operation,{signal:this.signal,owner:this.owner,authorization:this.authorization});return {data,error:null,status:200};
+  }catch(error){return {data:null,error:human(error),status:error?.status||0};}
+ }
+}
+class Client{
+ constructor(config,{anon=false}={}){
+  this.config=config;this.store=config.GITHUB_STORE;this.anon=anon;
+  this.storage=new root.SverkaGitStorage.Storage(this.store);
+  this.transport=new root.SverkaGitTransport.Transport({repo:config.GITHUB_REPO,store:this.store,cache:this.storage});
+  this.session=new root.SverkaGitSession.Session({store:this.store,head:()=>this.transport.head(),read:(p,h)=>this.transport.read(p,h)});
+  this.provider=new root.SverkaGitProvider.Provider({session:this.session,createQueue:profile=>new root.SverkaGitQueue.Queue({store:this.store,profile,brokerPublicKey:this.brokerPublicKey,storage:localStorage,send:e=>this.transport.send(e),readReceipt:async audience=>this.transport.read('data/v1/receipts/'+audience+'.enc',await this.transport.head(),{optional:true})})});
+  this.waits=new Map();this.activeWork=new Map();this.completed=new Map();this.pendingRequests=new Map();this.generation=0;this.resuming=null;this.checking=false;
+  const oldRef=String(config.SUPABASE_URL||'').replace(/^https:\/\//,'').split('.')[0];
+  this.legacyStorageKey=oldRef?'sb-'+oldRef+'-auth-token':null;
+  this.storageKey=config.GITHUB_PREVIEW?'sverka-github-preview:'+this.store:this.legacyStorageKey||'sverka-github-session:'+this.store;
+  this.auth={storageKey:this.storageKey,getSession:()=>this.getSession(),signInWithPassword:o=>this.signIn(o),signOut:()=>this.signOut(),onAuthStateChange:fn=>({data:{subscription:{unsubscribe:this.session.onChange((event,info)=>fn(event,info?{user:info.user,access_token:'github:'+info.actor}:null))}}})};
+  this.functions={invoke:(name,{body})=>name==='staff-admin'?this.run({type:'admin',input:clone(body)}).then(data=>({data:body.action==='update'&&body.password&&body.user_id===this.session.info()?.user?.id?{...data,reauthRequired:true}:data,error:null})).catch(error=>({data:null,error:human(error)})):Promise.resolve({data:null,error:human(P.error('ACCESS_DENIED'))})};
+  if(!anon){
+   setInterval(()=>this.monitor(),6000);window.addEventListener('online',()=>this.monitor());
+   window.addEventListener('storage',event=>{
+    if(event.key!==this.storageKey||!this.session.current)return;
+    let saved;try{saved=JSON.parse(event.newValue);}catch{}
+    if(saved?.user?.id===this.session.info()?.user?.id&&saved?.sealed?.actor===this.session.current.profile.id)return;
+    this.session.signOut();this.transport.token=null;this.worker?.terminate();this.worker=null;
+    for(const job of this.pendingRequests.values())job.reject(P.error('SESSION_CHANGED'));this.pendingRequests.clear();this.status('');
+   });
+  }
+ }
+ from(table){return new Query(this,{type:'table',table,action:'select'});}
+ rpc(name,args={}){return new Query(this,{type:'rpc',name,args:clone(args)});}
+ async configure(){
+  const c=this.session.require(),audience=c.profile.id+'_transport',head=await this.transport.head();
+  const e=await this.transport.read('data/v1/views/'+audience+'.enc',head);
+  const context={format:'sverka.github.key.v1',store:this.store,audience,revision:1};
+  if(Object.keys(context).some(k=>e[k]!==context[k])||e.alg!=='AES-256-GCM')throw P.error('INVALID_TRANSPORT');
+  const t=await P.openKey({v:1,iv:e.iv,data:e.ciphertext},c.profile.readKey,context);
+  if(!t.brokerPublicKey)throw P.error('INBOX_NOT_CONFIGURED');
+  this.transport.token=t.queueToken||null;this.brokerPublicKey=t.brokerPublicKey;
+ }
+ async persist(){
+  const info=this.session.info(),c=this.session.require();
+  const sealed=await this.storage.sealSession(c.profile);
+  const record={format:'sverka.github.session.v1',user:info.user,sealed,expiresAt:Date.now()+14*86400000};
+  const old=localStorage.getItem(this.storageKey);
+  if(old){try{if(JSON.parse(old).format!==record.format&&!localStorage.getItem(this.storageKey+':supabase-before-github'))localStorage.setItem(this.storageKey+':supabase-before-github',old);}catch{}}
+  localStorage.setItem(this.storageKey,JSON.stringify(record));
+ }
+ async signIn({email,password}){
+  try{
+   await this.session.signIn(email,password);await this.configure();await this.persist();this.monitor();
+   return {data:{session:this.publicSession()},error:null};
+  }catch(e){this.session.signOut();const error=human(e);if(['PROFILE_UNLOCK_FAILED','GITHUB_404'].includes(e.code))error.code='invalid_credentials';return {data:{session:null},error};}
+ }
+ publicSession(){const info=this.session.info();return info?{user:info.user,access_token:'github:'+info.actor}:null;}
+ async getSession(){
+  if(this.publicSession())return {data:{session:this.publicSession()},error:null};
+  if(this.anon)return {data:{session:null},error:null};
+  if(this.resuming)return this.resuming;
+  const task=(async()=>{
+   try{
+    const text=localStorage.getItem(this.storageKey)||(this.config.GITHUB_PREVIEW&&this.legacyStorageKey?localStorage.getItem(this.legacyStorageKey):null);if(!text)return {data:{session:null},error:null};
+    const saved=JSON.parse(text);
+    if(saved.format==='sverka.github.session.v1'){
+     if(saved.expiresAt<Date.now())throw P.error('SESSION_EXPIRED');
+     const profile=await this.storage.openSession(saved.sealed);await this.session.resume(profile);
+     if(this.session.info()?.user?.id!==saved.user?.id)throw P.error('SESSION_CHANGED');
+    }else if(saved.refresh_token&&saved.user?.id){
+     await this.session.access('refresh',saved.refresh_token);
+     if(this.session.info()?.user?.id!==saved.user.id)throw P.error('SESSION_CHANGED');
+    }else return {data:{session:null},error:null};
+    await this.configure();await this.persist();this.monitor();return {data:{session:this.publicSession()},error:null};
+   }catch(e){this.session.signOut();return {data:{session:null},error:human(e)};}
+  })();this.resuming=task;
+  try{return await task;}finally{if(this.resuming===task)this.resuming=null;}
+ }
+ async signOut(){
+  const current=this.session.current;this.generation++;this.session.signOut();this.transport.token=null;
+  localStorage.removeItem(this.storageKey);
+  if(current)await this.storage.remove('keys',current.profile.id).catch(()=>{});
+  this.worker?.terminate();this.worker=null;for(const value of this.pendingRequests.values())value.reject(P.error('SESSION_CHANGED'));this.pendingRequests.clear();
+  this.status('');return {error:null};
+ }
+ async ensure(){
+  if(!this.session.info()){const result=await this.getSession();if(result.error)throw result.error;}
+  return this.session.require();
+ }
+ async link(kind,token){
+  if(!this.linkIdentity||this.linkIdentity.kind!==kind||this.linkIdentity.token!==token||!this.session.info()){
+   await this.session.access(kind,token);await this.configure();this.linkIdentity={kind,token};
+  }
+ }
+ async run(operation,{signal,owner=null,authorization}={}){
+  if(operation.type==='rpc'&&['get_rep_data','confirm_receipt','get_payout_schedule'].includes(operation.name))await this.link(operation.name==='get_payout_schedule'?'shared':'link',operation.args?.p_token);
+  else await this.ensure();
+  const current=this.session.require();
+  if(owner&&current.identity.user?.id!==owner||authorization&&authorization!=='Bearer github:'+current.profile.id)throw P.error('SESSION_CHANGED');
+  const read=operation.type==='table'&&operation.action==='select'||operation.type==='rpc'&&(readonly.has(operation.name)||['app_bootstrap','my_rep_data','get_rep_data','get_payout_schedule'].includes(operation.name)||operation.name==='shared_link_token'&&!operation.args.p_reset);
+  if(read){
+   if(signal?.aborted)throw new DOMException('Aborted','AbortError');
+   const result=await this.read(operation);if(this.session.require()!==current)throw P.error('SESSION_CHANGED');if(signal?.aborted)throw new DOMException('Aborted','AbortError');return result;
+  }
+  return this.mutate(operation,current);
+ }
+ async read(operation){
+  const c=this.session.require();
+  if(operation.type==='rpc'&&['app_bootstrap','my_rep_data','get_rep_data','get_payout_schedule'].includes(operation.name)){const data=await this.session.refresh();await this.cleanCompleted();return data;}
+  if(operation.type==='rpc'&&operation.name==='shared_link_token')return (await this.session.refresh()).github?.sharedLinkToken||null;
+  if(operation.type==='rpc'&&Object.keys(operation.args||{}).length===0&&['summary_stats','open_invoices','get_debt_check'].includes(operation.name)){
+   const bootstrap=await this.session.refresh(),cached=bootstrap.github;
+   const field={summary_stats:'summary',open_invoices:'openInvoices',get_debt_check:'debtChecks'}[operation.name];
+   if(cached&&Object.hasOwn(cached,field)&&(operation.name!=='summary_stats'||cached.asOf===new Date().toISOString().slice(0,10)))return cached[field];
+  }
+  if(operation.type==='table'){
+   let rows=await this.session.table(operation.table);
+   const value=(v,c)=>v!==null&&/(?:_at$|^at$)/.test(c)?Date.parse(v):v;
+   for(const f of operation.filters||[])rows=rows.filter(row=>{
+    const a=value(row[f.column],f.column),b=value(f.value,f.column);
+    if(f.op==='is')return row[f.column]===f.value;if(a===null||a===undefined||b===null)return false;
+    return {eq:()=>a===b,neq:()=>a!==b,gt:()=>a>b,gte:()=>a>=b,lt:()=>a<b,lte:()=>a<=b,in:()=>f.value.includes(row[f.column])}[f.op]?.()||false;
+   });
+   if(operation.order?.length)rows.sort((a,b)=>{for(const o of operation.order){const x=value(a[o.column],o.column),y=value(b[o.column],o.column),n=x===y?0:x==null?1:y==null?-1:x<y?-1:1;if(n)return o.ascending===false?-n:n;}return 0;});
+   rows=rows.slice(operation.offset||0,(operation.offset||0)+(operation.limit??1000));
+   if(operation.columns&&operation.columns!=='*'){const columns=operation.columns.split(',').map(x=>x.trim());rows=rows.map(row=>Object.fromEntries(columns.map(k=>[k,row[k]])));}
+   if(operation.single){if(rows.length!==1)throw P.error('PGRST116');return rows[0];}
+   if(operation.maybeSingle){if(rows.length>1)throw P.error('PGRST116');return rows[0]||null;}
+   return rows;
+  }
+  const available=Object.keys(c.reader.current?.view.tables||{}),names=[...new Set(['staff',...(deps[operation.name]||[])])].filter(n=>available.includes(n));
+  const snapshot=await this.session.snapshot(names,{raw:true});
+  if(!this.worker){
+   const url=new URL('assets/github/read-worker.mjs',document.baseURI);url.searchParams.set('v',this.config.CODE_VERSION||'local');
+   this.worker=new Worker(url,{type:'module'});
+   this.worker.onmessage=({data})=>{const job=this.pendingRequests.get(data.id);if(!job)return;this.pendingRequests.delete(data.id);data.error?job.reject(data.error):job.resolve(data.data);};
+   this.worker.onerror=()=>{for(const job of this.pendingRequests.values())job.reject(P.error('LOCAL_READ_FAILED'));this.pendingRequests.clear();this.worker.terminate();this.worker=null;};
+  }
+  const id=crypto.randomUUID();return new Promise((resolve,reject)=>{this.pendingRequests.set(id,{resolve,reject});this.worker.postMessage({id,snapshot,operation});});
+ }
+ async queue(){const {current,queue}=await this.provider.binding();return {current,queue};}
+ status(message,error=false){
+  if(!message&&this.config.GITHUB_PREVIEW)message='Проверка переноса · просмотр данных, сохранение пока отключено';
+  let bar=document.getElementById('github-status');if(!bar){bar=document.createElement('div');bar.id='github-status';bar.className='github-status';bar.setAttribute('role','status');document.body.append(bar);}
+  bar.textContent=message;bar.classList.toggle('show',!!message);bar.classList.toggle('warn',error);
+ }
+ async wait(id,current){
+  if(this.waits.has(id))return this.waits.get(id);
+  const task=(async()=>{
+   for(;;){
+    if(this.session.current!==current)throw P.error('SESSION_CHANGED');
+    let result;
+    try{result=await this.provider.checkResult(id);}catch(e){
+     if(['ACCESS_DENIED','SESSION_CHANGED','SESSION_EXPIRED'].includes(e.code))throw e;
+     this.status('Нет подтверждения сохранения. Запрос остаётся в очереди.',true);await pause(6000);continue;
+    }
+    if(result.status==='confirmed'||result.status==='rejected'){
+     if(result.status==='rejected')throw Object.assign(P.error(result.result.error.code),{receipt:true});
+     this.transport.latest=null;window.dispatchEvent(new Event('sverka-github-confirmed'));return result.result.data;
+    }
+    if(result.status==='needs_review')throw P.error('COMMAND_EXPIRED');
+    this.status('Изменение отправлено. Ожидаем подтверждения сохранения…');
+    try{await this.provider.dispatch(id);}catch(e){if(e.code!=='QUEUE_SEND_UNKNOWN'&&!/GITHUB_|fetch|network/i.test(e.code||e.message))throw e;}
+    await pause(6000);
+   }
+  })();this.waits.set(id,task);
+  try{return await task;}finally{this.waits.delete(id);}
+ }
+ async mutate(operation,current){
+  if(this.config.GITHUB_PREVIEW)throw P.error('PREVIEW_READ_ONLY');
+  const fingerprint=await P.hash(operation),key='sverka-github-request:'+this.store+':'+current.profile.id+':'+fingerprint;
+  if(this.activeWork.has(key))return this.activeWork.get(key);
+  const execute=async()=>{
+   if(!this.transport.token)throw P.error('INBOX_NOT_CONFIGURED');
+   let request;
+   const context={format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint};
+   const prior=localStorage.getItem(key);
+   if(prior)request=await P.openKey(JSON.parse(prior),current.profile.readKey,context);
+   else{
+    const text=P.canonical(operation),bytes=new TextEncoder().encode(text),parts=[];
+    if(bytes.length>7*1024*1024)throw P.error('COMMAND_TOO_LARGE');
+    if(bytes.length>24000){
+     const uploadId=crypto.randomUUID();
+     for(let at=0;at<bytes.length;at+=15360)parts.push({type:'upload_part',uploadId,hash:fingerprint,index:parts.length,total:Math.ceil(bytes.length/15360),data:P.b64(bytes.slice(at,at+15360))});
+     request={parts:[],final:null,operation:{type:'uploaded',uploadId,hash:fingerprint},done:0};
+     const {queue}=await this.queue();for(const part of parts)request.parts.push(await queue.prepare(part));
+    }else request={parts:[],final:null,operation,done:0};
+    localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
+   }
+   if(request.status==='rejected')throw request.error;
+   const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
+   return this.finishRequest(key,fingerprint,request,current,save);
+  };
+  const work=navigator.locks?.request?navigator.locks.request(key,{mode:'exclusive'},execute):execute();this.activeWork.set(key,work);
+  try{return await work;}finally{this.activeWork.delete(key);if(!this.activeWork.size)this.status('');}
+ }
+ async finishRequest(key,fingerprint,request,current,save){
+  if(request.status==='confirmed'){this.completed.set(key,request.final);return request.result;}
+  // Части публикуются заранее; бизнес-операция ожидает подтверждения каждой части.
+  for(let i=request.done;i<request.parts.length;i++)await this.provider.dispatch(request.parts[i]);
+  for(let i=request.done;i<request.parts.length;i++){
+   await this.wait(request.parts[i],current);request.done=i+1;await save();
+   try{await this.provider.acknowledge(request.parts[i]);}catch{}
+  }
+  if(!request.final){request.final=(await this.provider.prepare(request.operation)).id;await save();}
+  await this.provider.dispatch(request.final);
+  try{
+   const result=await this.wait(request.final,current);
+   request.status='confirmed';request.result=result;await save();this.completed.set(key,request.final);
+   return result;
+  }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();}throw e;}
+ }
+ async cleanCompleted(){
+  for(const [key,id] of this.completed){
+   try{await this.provider.acknowledge(id);}catch(e){if(e.code!=='PENDING_NOT_FOUND')continue;}
+   localStorage.removeItem(key);this.completed.delete(key);
+  }
+ }
+ async monitor(){
+  if(this.checking||this.activeWork.size||!this.session.info()||!navigator.onLine)return;
+  this.checking=true;
+  try{
+   const current=this.session.current,{queue}=await this.queue();
+   const prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
+   for(let i=0;i<localStorage.length;i++){
+    const key=localStorage.key(i);if(!key?.startsWith(prefix)||this.activeWork.has(key))continue;
+    const fingerprint=key.slice(prefix.length),context={format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint};
+    const request=await P.openKey(JSON.parse(localStorage.getItem(key)),current.profile.readKey,context);
+    if(request.status==='confirmed'){this.completed.set(key,request.final);continue;}
+    if(request.status==='rejected'){this.status(request.error.message,true);continue;}
+    const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
+    const work=this.finishRequest(key,fingerprint,request,current,save);this.activeWork.set(key,work);
+    work.then(()=>window.dispatchEvent(new Event('sverka-github-confirmed'))).catch(e=>this.status(human(e).message,true)).finally(()=>this.activeWork.delete(key));
+   }
+   for(const item of queue.list()){
+    if(this.waits.has(item.id))continue;
+    const result=await queue.check(item.id,{retain:true});
+    if(['confirmed','rejected'].includes(result.status)){
+     // Отдельный монитор не удаляет квитанцию: её ещё может ждать форма или задание.
+     window.dispatchEvent(new Event('sverka-github-confirmed'));
+     if(result.status==='rejected')this.status(human(result.result.error).message,true);
+    }else if(!this.activeWork.size)this.status(item.status==='needs_review'?'Проверьте неподтверждённые запросы перед повтором.':'Есть изменения, ожидающие подтверждения.');
+   }
+   if(this.session.current!==current)return;
+  }catch{}finally{this.checking=false;}
+ }
+}
+root.SverkaGitClient={Client,Query,human};
+})(typeof window==='object'?window:globalThis);

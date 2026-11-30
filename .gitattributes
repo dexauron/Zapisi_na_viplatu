@@ -1,4 +1,0 @@
-*.wasm binary
-*.data binary
-*.tar.gz binary
-vendor/** -whitespace

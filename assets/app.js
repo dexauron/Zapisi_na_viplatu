@@ -1481,7 +1481,7 @@
       const now = new Date().toISOString();
       row = { id: w.id, status: w.table === 'orders' ? 'ordered' : 'to_pay', created_at: now, updated_at: now, created_by: st.me?.user_id, ...w.row };
       list.unshift(row);
-    } else Object.assign(row, w.row);
+    } else { if(pending&&w.table==='payouts'&&row.status==='paid')return;Object.assign(row,w.row); }
     if (w.row.status === 'delivered' && !row.delivered_at) row.delivered_at = new Date().toISOString();
     if (w.row.status && w.row.status !== 'delivered') row.delivered_at = null;
     if (w.row.status === 'paid' && !row.paid_at) row.paid_at = new Date().toISOString();

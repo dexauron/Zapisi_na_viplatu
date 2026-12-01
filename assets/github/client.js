@@ -34,6 +34,7 @@ class Query{
  limit(n){this.operation.limit=n;return this;}
  range(from,to){this.operation.offset=from;this.operation.limit=to-from+1;return this;}
  single(){this.operation.single=true;return this;}maybeSingle(){this.operation.maybeSingle=true;return this;}
+ background(){this.backgroundSave=true;return this;}
  abortSignal(signal){this.signal=signal;return this;}
  setHeader(name,value){if(name.toLowerCase()==='authorization')this.authorization=value;return this;}
  then(ok,bad){
@@ -41,7 +42,7 @@ class Query{
  }
  async run(){
   try{
-   const data=await this.client.run(this.operation,{signal:this.signal,owner:this.owner,authorization:this.authorization});return {data,error:null,status:200};
+   const data=await this.client.run(this.operation,{signal:this.signal,owner:this.owner,authorization:this.authorization,background:this.backgroundSave});return {data,error:null,status:200};
   }catch(error){return {data:null,error:human(error),status:error?.status||0};}
  }
 }
@@ -137,7 +138,7 @@ class Client{
    await this.session.access(kind,token);await this.configure();this.linkIdentity={kind,token};
   }
  }
- async run(operation,{signal,owner=null,authorization}={}){
+ async run(operation,{signal,owner=null,authorization,background=false}={}){
   if(operation.type==='rpc'&&['get_rep_data','confirm_receipt','get_payout_schedule'].includes(operation.name))await this.link(operation.name==='get_payout_schedule'?'shared':'link',operation.args?.p_token);
   else await this.ensure();
   const current=this.session.require();
@@ -147,7 +148,8 @@ class Client{
    if(signal?.aborted)throw new DOMException('Aborted','AbortError');
    const result=await this.read(operation);if(this.session.require()!==current)throw P.error('SESSION_CHANGED');if(signal?.aborted)throw new DOMException('Aborted','AbortError');return result;
   }
-  return this.mutate(operation,current);
+  if(background&&!(operation.type==='table'&&['orders','payouts'].includes(operation.table)&&['insert','update'].includes(operation.action)&&!Object.hasOwn(operation.row||{},'status')))throw P.error('INVALID_OPERATION');
+  return this.mutate(operation,current,{background});
  }
  async read(operation){
   const c=this.session.require();
@@ -211,7 +213,7 @@ class Client{
   })();this.waits.set(id,task);
   try{return await task;}finally{this.waits.delete(id);}
  }
- async mutate(operation,current){
+ async mutate(operation,current,{background=false}={}){
   const generation=this.generation;this.checkAuth(generation,current);
   if(this.config.GITHUB_PREVIEW)throw P.error('PREVIEW_READ_ONLY');
   const fingerprint=await P.hash(operation),key='sverka-github-request:'+this.store+':'+current.profile.id+':'+fingerprint;
@@ -239,12 +241,12 @@ class Client{
    request.uiId ||= crypto.randomUUID();request.createdAt ||= new Date().toISOString();request.label ||= this.operationLabel(operation);
    if(request.status==='rejected'){await this.clearRejected(key,request);throw request.error;}
    const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
-   return this.finishRequest(key,fingerprint,request,current,save);
+   return this.finishRequest(key,fingerprint,request,current,save,{background});
   };
   const work=navigator.locks?.request?navigator.locks.request(key,{mode:'exclusive'},execute):execute();this.activeWork.set(key,work);
   try{return await work;}finally{this.activeWork.delete(key);if(!this.activeWork.size)this.status('');}
  }
- async finishRequest(key,fingerprint,request,current,save){
+ async finishRequest(key,fingerprint,request,current,save,{background=false}={}){
   const generation=this.generation;this.checkAuth(generation,current);
   if(request.status==='confirmed'){this.completed.set(key,request.final);await this.recordOperation(request,'confirmed');return request.result;}
   request.uiId ||= crypto.randomUUID();request.createdAt ||= new Date().toISOString();
@@ -258,12 +260,21 @@ class Client{
   this.checkAuth(generation,current);
   if(!request.final){request.final=(await this.provider.prepare(request.operation)).id;await save();}
   this.checkAuth(generation,current);
-  await this.provider.dispatch(request.final);
+  await this.provider.dispatch(request.final);this.checkAuth(generation,current);
+  if(background)return {_queued:true};
   try{
    const result=await this.wait(request.final,current);this.checkAuth(generation,current);
    request.status='confirmed';request.result=result;await save();await this.recordOperation(request,'confirmed');this.completed.set(key,request.final);
    return result;
   }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.recordOperation(request,'rejected');await this.clearRejected(key,request);}throw e;}
+ }
+ async optimisticWrites(){
+  const generation=this.generation,current=await this.ensure(),out=[],prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
+  for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(!key?.startsWith(prefix))continue;const fingerprint=key.slice(prefix.length),raw=localStorage.getItem(key);if(!raw)continue;
+   const request=await P.openKey(JSON.parse(raw),current.profile.readKey,{format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint});this.checkAuth(generation,current);
+   const op=request.operation;if(request.status==='confirmed'||request.status==='rejected'||!request.final||!op||op.type!=='table'||!['orders','payouts'].includes(op.table)||!['insert','update'].includes(op.action)||Object.hasOwn(op.row||{},'status'))continue;
+   const id=op.action==='insert'?op.row.id:op.filters?.find(f=>f.column==='id'&&f.op==='eq')?.value;if(!id)continue;out.push({table:op.table,op:op.action,id,row:clone(op.row)});
+  }return out;
  }
  async reconcileMany(reps){
   try{const generation=this.generation,operation={type:'reconcile_many',reps:clone(reps)},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
@@ -338,7 +349,7 @@ class Client{
    if(request.status==='rejected'){this.status(request.error.message,true);await this.clearRejected(key,request);i--;continue;}
     const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
     const work=this.finishRequest(key,fingerprint,request,current,save);this.activeWork.set(key,work);
-    work.then(()=>window.dispatchEvent(new Event('sverka-github-confirmed'))).catch(e=>this.status(human(e).message,true)).finally(()=>this.activeWork.delete(key));
+    work.then(()=>{if(this.session.current===current&&this.activeWork.size<=1)this.status('');window.dispatchEvent(new Event('sverka-github-confirmed'));}).catch(e=>{this.status(human(e).message,true);window.dispatchEvent(new Event('sverka-github-confirmed'));}).finally(()=>this.activeWork.delete(key));
    }
    for(const item of queue.list()){
     if(this.waits.has(item.id))continue;

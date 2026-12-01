@@ -2,8 +2,8 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 function fixture(){
- const context=vm.createContext({crypto:require('node:crypto').webcrypto,TextEncoder,TextDecoder,Buffer,setTimeout,clearTimeout,console});
- vm.runInContext('window=globalThis;navigator={};',context);
+ const context=vm.createContext({crypto:require('node:crypto').webcrypto,TextEncoder,TextDecoder,Buffer,Event,setTimeout,clearTimeout,console});
+ vm.runInContext('window=globalThis;navigator={};dispatchEvent=()=>{};',context);
  for(const file of ['protocol.js','client.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../assets/github',file),'utf8'),context);
  vm.runInContext(`
  const values=new Map();localStorage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
@@ -46,4 +46,11 @@ test('Повтор из центра операций отменяется пр�
 
 test('Комментарий не отправляется от новой учётки после ожидания входа',async()=>{
  const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'old-profile'},userId:'old-user'};let sent=0;c.ensure=()=>delayed;c.mutate=async()=>{sent++;};const pending=c.workspace({entity:'orders',id:'fixture',action:'comment',text:'Текст прежней учётки'});await c.signOut();current={profile:{id:'new-profile'},userId:'new-user'};release(current);const result=await pending;return result.error?.code==='SESSION_CHANGED'&&sent===0;})()`),true);
+});
+
+test('Фоновая запись возвращает только принятие запроса, не ждёт бизнес-квитанцию',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'fixture'}};let waited=0,sent=0;c.provider={prepare:async()=>({id:'retained-id'}),dispatch:async()=>{sent++;}};c.wait=async()=>{waited++;throw Error('must not wait');};const request={parts:[],done:0,final:'retained-id',operation:{type:'table'}};const r=await c.finishRequest('key','fingerprint',request,current,async()=>{},{background:true});return r._queued===true&&sent===1&&waited===0&&!request.status;})()`),true);
+});
+test('Непринятый запрос не возвращается как отправленный',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'fixture'}};c.provider={dispatch:async()=>{throw P.error('QUEUE_SEND_UNKNOWN');}};const request={parts:[],done:0,final:'same-uuid'};try{await c.finishRequest('key','fingerprint',request,current,async()=>{},{background:true});return false;}catch(e){return e.code==='QUEUE_SEND_UNKNOWN'&&request.final==='same-uuid'&&!request.status;}})()`),true);
 });

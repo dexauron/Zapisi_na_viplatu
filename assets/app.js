@@ -205,7 +205,7 @@
     st.orders = d.orders || []; st.staff = sortRu(d.staff || [], 'full_name');
     st.payouts = d.payouts || []; st.access = d.access || []; st.repUsers = d.rep_users || [];
     st.unrec = d.unrec || null; st.open1c = d.open1c || null; st.dbMb = d.db_mb ?? null;
-    await loadWorkbenchPreferences(); applyQueue(); cacheSave(); offlineBar();
+    await loadWorkbenchPreferences(); if(sb.optimisticWrites){const writes=await sb.optimisticWrites();if(owner!==accountId)return false;for(const w of writes)applyLocal(w,true);} applyQueue(); cacheSave(); offlineBar();
     return true;
   }
   async function signOutClean(msg) {
@@ -403,7 +403,7 @@
     const when = [o.order_no && '№ ' + o.order_no, A.orderWhen({ status: o.status, expected: o.expected_date, delivered_at: o.delivered_at }), actualNote(o), child ? '' : r?.company].filter(Boolean).join(' · ');
     const q = st.q[st.tab] || '';
     return `<button class="cell ${child === true ? 'child' : ''}" data-id="${o.id}"><div class="main"><div class="t"><b>${A.mark(r?.full_name || '—', q)}</b></div>
-      <div class="s">${o._pending ? '<span class="pending">● не отправлено</span> ' : ''}${E(when)}</div></div><div class="r"><div class="amt">${A.fmtMoney(o.amount)}</div>${A.pill(v)}</div></button>`;
+      <div class="s">${o._pending ? '<span class="pending">● синхронизируется</span> ' : ''}${E(when)}</div></div><div class="r"><div class="amt">${A.fmtMoney(o.amount)}</div>${A.pill(v)}</div></button>`;
   }
 
   function orderDetail(id) {
@@ -591,7 +591,7 @@
         const r = await write('orders', o ? 'update' : 'insert', o?.id, row, {expectedUpdatedAt:api.expectedUpdatedAt});
         st.orders.sort((a, b) => b.order_date.localeCompare(a.order_date) || (b.created_at || '').localeCompare(a.created_at || ''));
         if (row.store_id) localStorage.setItem('lastStore', row.store_id);
-        api.close(); A.toast((o ? 'Сохранено' : 'Заказ записан') + (r.offline ? ' · отправится при появлении сети' : ''));
+        api.close(); A.toast((r.pending?'Запрос отправлен':o ? 'Сохранено' : 'Заказ записан') + (r.pending?' · синхронизируется':r.offline ? ' · отправится при появлении сети' : ''));
         if (st.tab === 'orders') render.body(); else render();
       } catch (e) { api.busy(false); if(e.code==='40001'&&e.latest) A.conflictPanel(api,e); else A.toast(humanError(e), true); }
     }
@@ -715,7 +715,7 @@
     return `<button class="cell pay ${paid ? 'paid' : ''} ${child ? 'child' : ''}" data-pay="${p.id}">
       ${isAdmin() ? `<span class="tick" data-tick role="checkbox" aria-checked="${paid}" aria-label="${paid ? 'Отменить выдачу' : 'Деньги выданы'}"></span>` : ''}
       <div class="main"><div class="t"><b>${A.mark(r?.full_name || '—', st.q[st.tab] || '')}</b></div>
-      <div class="s">${p._pending ? '<span class="pending">● не отправлено</span> ' : ''}${A.mark(sub ?? [A.fmtShort(p.payout_date), payNote(p)].filter(Boolean).join(' · '), st.q[st.tab] || '')}${paid && p.received_at ? ' · <span class="got">получил ✓</span>' : ''}${warn ? ` <span class="warn">${E(warn)}</span>` : ''}</div></div>
+      <div class="s">${p._pending ? '<span class="pending">● синхронизируется</span> ' : ''}${A.mark(sub ?? [A.fmtShort(p.payout_date), payNote(p)].filter(Boolean).join(' · '), st.q[st.tab] || '')}${paid && p.received_at ? ' · <span class="got">получил ✓</span>' : ''}${warn ? ` <span class="warn">${E(warn)}</span>` : ''}</div></div>
       <div class="r"><div class="amt">${A.fmtMoney(p.amount)}</div>${A.pill(A.payView(p.status))}</div></button>`;
   }
   async function togglePaid(id, cell) {
@@ -895,7 +895,7 @@
         const row = { ...pk, amount, invoice_no: v('invoice_no') || null, doc_id: v('doc_id') || null, payout_date: v('payout_date'), basis: v('basis') || null, comment: v('comment') || null };
         const r = await write('payouts', p ? 'update' : 'insert', p?.id, row, {expectedUpdatedAt:api.expectedUpdatedAt});
         st.payouts.sort((a, b) => b.payout_date.localeCompare(a.payout_date));
-        api.close(); A.toast('Сохранено' + (r.offline ? ' · отправится при появлении сети' : '')); render();
+        api.close(); A.toast((r.pending?'Запрос отправлен':'Сохранено') + (r.pending?' · синхронизируется':r.offline ? ' · отправится при появлении сети' : '')); render();
         if (row.doc_id && st.unrec?.n > 0 && !p) { st.unrec.n--; st.unrec.sum = Math.max(0, st.unrec.sum - amount); }
         preset.after?.();
       } catch (e) { api.busy(false); if(e.code==='40001'&&e.latest) A.conflictPanel(api,e); else A.toast(humanError(e), true); }
@@ -1452,7 +1452,7 @@
   const cacheMatches = (cache) => accountId && cache?.me?.user_id === accountId &&
     (!cache.project || cache.project === sb.auth.storageKey);
 
-  async function send(w, owner) {
+  async function send(w, owner, {background=false}={}) {
     const { data: { session }, error: sessionError } = await sb.auth.getSession();
     if (sessionError) throw sessionError;
     if (session?.user.id !== owner || owner !== accountId) throw new Error('Сессия изменилась. Войдите в ту же учётную запись.');
@@ -1462,6 +1462,7 @@
     else if (w.op === 'update') q = sb.from(w.table).update(w.row).eq('id', w.id).select().single();
     else q = sb.from(w.table).delete().eq('id', w.id);
     if (w.op === 'update' && w.expectedUpdatedAt) q = q.eq('updated_at', w.expectedUpdatedAt);
+    if(background&&sb.optimisticWrites&&['insert','update'].includes(w.op)&&!Object.hasOwn(w.row,'status')&&!(w.table==='payouts'&&listOf(w.table).find(r=>r.id===w.id)?.status==='paid'))q.background();
     const { data, error } = await q.setHeader('Authorization', bearer);
     if (error && w.op === 'insert' && error.code === '23505') {
       const existing = await sb.from(w.table).select('*').eq('id', w.id).single().setHeader('Authorization', bearer);
@@ -1480,7 +1481,7 @@
       const now = new Date().toISOString();
       row = { id: w.id, status: w.table === 'orders' ? 'ordered' : 'to_pay', created_at: now, updated_at: now, created_by: st.me?.user_id, ...w.row };
       list.unshift(row);
-    } else Object.assign(row, w.row);
+    } else { if(pending&&w.table==='payouts'&&row.status==='paid')return;Object.assign(row,w.row); }
     if (w.row.status === 'delivered' && !row.delivered_at) row.delivered_at = new Date().toISOString();
     if (w.row.status && w.row.status !== 'delivered') row.delivered_at = null;
     if (w.row.status === 'paid' && !row.paid_at) row.paid_at = new Date().toISOString();
@@ -1501,16 +1502,17 @@
     const w = { table, op, id: id || uuid(), row, queue_version: 2, ...(op === 'update' && (options.expectedUpdatedAt || listOf(table).find(x => x.id === id)?.updated_at) ? {expectedUpdatedAt: options.expectedUpdatedAt || listOf(table).find(x => x.id === id)?.updated_at} : {}) };
     return withQueue(owner, async () => {
       if (owner !== accountId) throw new Error('Сессия изменилась. Войдите в ту же учётную запись.');
+      if(listOf(table).find(x=>x.id===w.id)?._pending)throw new Error('Эта запись ещё синхронизируется. Можно продолжать работу с другими записями.');
       await flushQueue(owner);
       if (owner !== accountId) throw new Error('Сессия изменилась. Войдите в ту же учётную запись.');
       if (!queue.length && navigator.onLine) {
         try {
-          const data = await send(w, owner);
+          const data = await send(w, owner,{background:true});
           if (owner === accountId) {
-            applyServerWrite(w, data);
+            if(data?._queued)applyLocal(w,true);else applyServerWrite(w, data);
             cacheSave();
           }
-          return { id: w.id, offline: false };
+          return { id: w.id, offline: false, pending:!!data?._queued };
         } catch (e) { if (!isNetErr(e)) throw e; }
       }
       if (queueBlocked || owner !== accountId) throw new Error('Очередь изменений не отправлена. Проверьте связь и обновите список.');

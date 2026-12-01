@@ -125,7 +125,8 @@ if (require.main === module) (async () => {
       ok(!r.doc.querySelector('#got'),'Получение невыданного резерва подтвердить нельзя');
       ok(r.errors.length===0,r.errors.join('; '));r.dom.window.close();
       const s=await fixture(base,'/list.html#'+'b'.repeat(36),width);windows.push(s.dom.window);
-      await s.until(()=>s.doc.querySelector('[data-rep]'));
+      await s.until(()=>s.doc.querySelector('#schedule-all'));
+      s.click('#schedule-all');
       ok(s.doc.querySelector('#list').textContent.includes('Деньги отложены'),'Общая ссылка показывает резерв');
       ok(!s.doc.querySelector('#list').textContent.includes('DONE-1'),'Общая ссылка скрывает выданное');
       ok(s.errors.length===0,s.errors.join('; '));s.dom.window.close();

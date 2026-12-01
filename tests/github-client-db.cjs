@@ -58,7 +58,7 @@ let checks=0;const ok=(value,message)=>{assert.ok(value,message);checks++;};
  async function open(page){
   const errors=[],console=new VirtualConsole();console.on('jsdomError',e=>{if(!/scrollTo|navigation|CSS stylesheet/.test(e.message))errors.push(e.message);});
   const dom=await JSDOM.fromURL(origin+'/'+page,{resources:'usable',runScripts:'dangerously',pretendToBeVisual:true,virtualConsole:console,beforeParse(w){
-   Object.defineProperty(w,'crypto',{value:require('node:crypto').webcrypto});Object.assign(w,{indexedDB,TextEncoder,TextDecoder,AbortController,AbortSignal,Response,Request,Headers,Blob,DecompressionStream});
+   Object.defineProperty(w,'crypto',{value:require('node:crypto').webcrypto});Object.assign(w,{indexedDB,TextEncoder,TextDecoder,AbortController,AbortSignal,Response,Request,Headers,Blob,DecompressionStream,CompressionStream});
    w.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});w.scrollTo=()=>{};w.confirm=()=>true;
    const timeout=w.setTimeout.bind(w);w.setTimeout=(fn,ms,...args)=>timeout(fn,ms===6000?20:ms,...args);
    w.fetch=async(input,init={})=>{
@@ -121,6 +121,8 @@ let checks=0;const ok=(value,message)=>{assert.ok(value,message);checks++;};
   const employeeView=await e.w.App.sb.rpc('app_bootstrap');ok(!employeeView.data.github.workspace['payouts:'+pay],'У сотрудника нет финансовых ключей даже в bootstrap');
   const removed=await a.w.App.sb.workspace({entity:'payouts',id:pay,version:2,action:'remove',itemId:file.id});ok(!removed.error,'Удаление из карточки сохраняет историю');
   const afterNotes=await a.w.App.sb.from('payouts').select('*').eq('id',pay).single();ok(afterNotes.data.amount===123.45&&afterNotes.data.status==='paid','Обсуждения не меняют деньги и факт выдачи');
+  const bulk=await a.w.App.sb.reconcileMany(Array.from({length:250},()=>randomUUID()).concat(rep));ok(!bulk.error,'Все поставщики сверены одной командой с прежними SQL-лимитами');
+  const deniedBulk=await e.w.App.sb.reconcileMany([rep]);ok(deniedBulk.error?.code==='ACCESS_DENIED','Сотрудник не получает право массовой сверки');
   const big=await a.w.App.sb.rpc('import_reps',{p_rows:Array.from({length:200},(_,i)=>({key:'fixture-'+i,full_name:'Вымышленная организация '+i,company:'Тест '.repeat(20)})),p_deactivate_missing:false});ok(!big.error,'Большая команда прошла части и единое подтверждение');
   const account=await a.w.App.sb.functions.invoke('staff-admin',{body:{action:'create',login:'created_fixture',full_name:'Созданный тестом',password,role:'employee'}});ok(!account.error&&account.data.staff.user_id,'Управление учёткой формирует парольный пакет');
   const staffId=account.data.staff.user_id;

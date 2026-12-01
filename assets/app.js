@@ -2474,9 +2474,11 @@
           fin = { ...data, orders: 0, payouts_linked: 0, payouts_reserved: 0 };
           // сверка пачками по 100 поставщиков — каждый запрос короткий
           const reps = data.reps || [];
-          for (let i = 0; i < reps.length; i += 100) {
-            say(`Сверка с заказами и записями: ${Math.min(i + 100, reps.length)} из ${reps.length} поставщиков…`);
-            const r = await sb.rpc('reconcile', { p_reps: reps.slice(i, i + 100) }); if (r.error) throw r.error;
+          const bulk=!!sb.reconcileMany&&sb.session?.current?.bootstrap?.github?.bulkReconcile;
+          const batchSize=bulk?5000:100;
+          for (let i = 0; i < reps.length; i += batchSize) {
+            say(`Сверка с заказами и записями: ${i} из ${reps.length} поставщиков. Ожидаем подтверждения…`);
+            const r = bulk?await sb.reconcileMany(reps.slice(i,i+batchSize)):await sb.rpc('reconcile', { p_reps: reps.slice(i,i+batchSize) }); if (r.error) throw r.error;
             for (const k of ['orders', 'payouts_linked', 'payouts_reserved']) fin[k] += r.data[k] || 0;
           }
         }

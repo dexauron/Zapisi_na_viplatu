@@ -50,6 +50,7 @@ async function command(signed,{db,repository,read,store,key,schemaHash,queueToke
     try{
      if(operation.type==='uploaded')operation=await uploads.assemble(actor,operation,root.extra,{store,key,now,read:path=>read(path,head)});
      if(operation.type==='admin'){const admin=await credentials.admin(db,actor,operation.input,root.extra,{store,queueToken,brokerPublicKey});accessFiles=admin.files;result={ok:true,data:admin.data};}
+     else if(operation.type==='reconcile_many')result={ok:true,data:await require('./reconcile-batch.cjs').reconcileMany(db,actor,operation.reps)};
      else if(operation.type==='workspace'){const changed=await workspace.execute(db,actor,operation.input,root.extra,{store,now});accessFiles=changed.files;result={ok:true,data:changed.data};}
      else result={ok:true,data:await execute(db,actor,operation)};
      await db.query('reset role');await db.query('release savepoint operation');

@@ -27,12 +27,7 @@ async function main(env=process.env){
  try{
   await db.query("select set_config('sverka.github_ephemeral','yes',false)");
   const hash=await schemaHash(),brokerPublicKey=createPublicKey({key:privateKey,format:'jwk'}).export({format:'jwk'});let transient=false;
-  const result={processed:0,invalid:0,pending:0},started=Date.now();
-  for(let batch=0;batch<100&&Date.now()-started<11*60*1000;batch++){
-   const current=await drain({...api,privateKey,store,execute:signed=>command(signed,{...api,db,store,key,schemaHash:hash,queueToken:env.SVERKA_INBOX_TOKEN||null,brokerPublicKey}),onError:()=>{transient=true;}});
-   for(const name of Object.keys(result))result[name]+=current[name];
-   if(current.pending||current.processed+current.invalid<20)break;
-  }
+  const result=await require('./drain-loop.cjs').drainLoop({drainBatch:()=>drain({...api,privateKey,store,execute:signed=>command(signed,{...api,db,store,key,schemaHash:hash,queueToken:env.SVERKA_INBOX_TOKEN||null,brokerPublicKey}),onError:()=>{transient=true;}})});
   // Только счётчики. Даже текст отклонённого запроса и SQL-ошибки остаётся закрытым.
   console.log(JSON.stringify(result));if(transient)throw P.error('QUEUE_RETRY_REQUIRED');
  }finally{await db.end();}

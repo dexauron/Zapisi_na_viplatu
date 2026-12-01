@@ -6,6 +6,16 @@ const clone=value=>JSON.parse(JSON.stringify(value));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const readonly=new Set(['rep_history','summary_stats','open_invoices','docs_stats','find_invoices','search_invoices','check_supplier_balances','get_debt_check','export_debt_check','debt_check_history']);
 const deps={rep_history:['orders','payouts','docs'],summary_stats:['docs'],open_invoices:['docs','payouts'],docs_stats:['docs'],find_invoices:['docs','payouts'],search_invoices:['docs','payouts'],check_supplier_balances:['docs','reps'],get_debt_check:['docs','reps','debt_checks','debt_check_suppliers','debt_check_items'],export_debt_check:['docs','reps','debt_checks','debt_check_suppliers','debt_check_items'],debt_check_history:['reps','debt_check_items','debt_check_events']};
+async function uploadBytes(operation,{compress=true}={}){
+ const original=new TextEncoder().encode(P.canonical(operation));
+ if(original.length>7*1024*1024)throw P.error('COMMAND_TOO_LARGE');
+ if(!compress||original.length<=24000||typeof CompressionStream!=='function')return original;
+ try{const packed=new Uint8Array(await new Response(new Blob([original]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  const wrapped=new TextEncoder().encode(JSON.stringify({format:'sverka-upload-gzip-v1',data:P.b64(packed)}));
+  if(wrapped.length<original.length*.8)return wrapped;
+ }catch{} // Старые браузеры продолжают отправлять прежний несжатый формат.
+ return original;
+}
 function human(error){
  const code=error?.code||'';
  const labels={FILE_TYPE_NOT_ALLOWED:'Поддерживаются PDF, фото, Excel, TXT и CSV. Проверьте формат файла',INVALID_FILE:'Не удалось прочитать файл',FILE_LIMIT:'В одной карточке можно хранить до 20 файлов',FILE_STORAGE_LIMIT:'Достигнут общий объём вложений 50 МБ. Обратитесь к администратору',WORKSPACE_LIMIT:'Достигнут объём обсуждений. Обратитесь к администратору',INVALID_COMMENT:'Комментарий: от 1 до 4000 символов',PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
@@ -215,9 +225,9 @@ class Client{
    const prior=localStorage.getItem(key);
    if(prior)request=await P.openKey(JSON.parse(prior),current.profile.readKey,context);
    else{
-    const text=P.canonical(operation),bytes=new TextEncoder().encode(text),parts=[];
+    const bytes=await uploadBytes(operation,{compress:current.bootstrap?.github?.uploadCompression==='gzip-v1'}),parts=[];
     if(bytes.length>7*1024*1024)throw P.error('COMMAND_TOO_LARGE');
-    if(bytes.length>24000){
+    if(bytes.length>24000||new TextEncoder().encode(P.canonical(operation)).length>24000){
      const uploadId=crypto.randomUUID();
      for(let at=0;at<bytes.length;at+=15360)parts.push({type:'upload_part',uploadId,hash:fingerprint,index:parts.length,total:Math.ceil(bytes.length/15360),data:P.b64(bytes.slice(at,at+15360))});
      request={parts:[],final:null,operation:{type:'uploaded',uploadId,hash:fingerprint},done:0};
@@ -254,6 +264,9 @@ class Client{
    request.status='confirmed';request.result=result;await save();await this.recordOperation(request,'confirmed');this.completed.set(key,request.final);
    return result;
   }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.recordOperation(request,'rejected');await this.clearRejected(key,request);}throw e;}
+ }
+ async reconcileMany(reps){
+  try{const generation=this.generation,operation={type:'reconcile_many',reps:clone(reps)},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
  }
  async workspace(input){
   try{const generation=this.generation,operation={type:'workspace',input:JSON.parse(JSON.stringify(input))},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
@@ -340,5 +353,5 @@ class Client{
   }catch{}finally{this.checking=false;}
  }
 }
-root.SverkaGitClient={Client,Query,human};
+root.SverkaGitClient={Client,Query,human,uploadBytes};
 })(typeof window==='object'?window:globalThis);

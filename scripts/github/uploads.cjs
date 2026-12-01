@@ -31,8 +31,15 @@ async function assemble(profile,op,extra,{store,key,now,read}){
   const value=await S.openKey(await read(c.path),key,{store,audience:c.audience,revision:1});
   if(await P.hash({data:value.data})!==c.hash)throw P.error('INVALID_UPLOAD');parts.push(P.un64(value.data,15360));
  }
- let operation;try{operation=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));}catch{throw P.error('INVALID_UPLOAD');}
- if(await P.hash(operation)!==op.hash||!['rpc','table','admin'].includes(operation.type))throw P.error('INVALID_UPLOAD');
+ let operation;try{
+  const decoder=new TextDecoder('utf-8',{fatal:true});operation=JSON.parse(decoder.decode(Buffer.concat(parts)));
+  if(operation?.format==='sverka-upload-gzip-v1'){
+   if(Object.keys(operation).sort().join(',')!=='data,format')throw Error('INVALID_UPLOAD');
+   const packed=P.un64(operation.data,7*1024*1024),bytes=require('node:zlib').gunzipSync(packed,{maxOutputLength:7*1024*1024});
+   operation=JSON.parse(decoder.decode(bytes));
+  }
+ }catch{throw P.error('INVALID_UPLOAD');}
+ if(await P.hash(operation)!==op.hash||!['rpc','table','admin','reconcile_many'].includes(operation.type))throw P.error('INVALID_UPLOAD');
  delete extra.uploads[id];return operation;
 }
 module.exports={stage,assemble};

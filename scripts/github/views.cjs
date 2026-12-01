@@ -5,11 +5,11 @@ const {gzipSync}=require('node:zlib');
 const P=require('../../assets/github/protocol.js'),S=require('../../assets/github/store.cjs');
 const {actorContext,execute,TABLES}=require('./postgres.cjs');
 const hash=(key,value)=>createHmac('sha256',P.un64(key,32)).update('sverka-view-v1\0').update(S.canonical(value)).digest('hex');
-async function materialize(db,{store,profiles,previous={}}){
+async function materialize(db,{store,profiles,previous={},workspace={}}){
  const files=[],views={};
  for(const profile of Object.values(profiles)){
   if(!/^[a-f0-9-]{36}$/i.test(profile.id))throw P.error('INVALID_PROFILE');
-  const old=previous[profile.id],parts={},tables={};let bootstrap,identity=null,revoked=!profile.active;
+  const old=previous[profile.id],parts={},tables={},allowed={};let bootstrap,identity=null,revoked=!profile.active;
   await db.query('savepoint read_view');
   try{
    if(!revoked){
@@ -34,6 +34,7 @@ async function materialize(db,{store,profiles,previous={}}){
       if(!roles.includes(role))continue;
       // Имена — только из констант кода, данные — через RLS текущего сотрудника.
       const rows=(await db.query('select row_to_json(r)::text as data from public."'+table+'" r order by to_jsonb(r)::text')).rows;
+      allowed[table]=new Set(rows.map(r=>JSON.parse(r.data).id).filter(Boolean));
       const buckets=Array.from({length:16},()=>[]);
       for(const row of rows){const value=JSON.parse(row.data),id=value.id??value.rep_id??value.user_id;
        const bucket=parseInt(require('node:crypto').createHash('sha256').update(String(id)).digest('hex').slice(0,2),16)%16;buckets[bucket].push(row.data);}
@@ -41,6 +42,7 @@ async function materialize(db,{store,profiles,previous={}}){
       for(let i=0;i<16;i++){const id=table+'_'+i;parts[id]=buckets[i];tables[table].push(id);}
      }
      await db.query('reset role');
+     bootstrap.github??={};bootstrap.github.workspace=require('./workspace.cjs').visible(workspace,allowed);
     }
    }
    await db.query('release savepoint read_view');

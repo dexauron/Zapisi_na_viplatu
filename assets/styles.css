@@ -7,6 +7,7 @@
 @font-face { font-family: "Onest"; font-style: normal; font-display: swap; font-weight: 100 900;
   src: url("../vendor/fonts/onest-rub.woff2?v=1") format("woff2"); unicode-range: U+20BD; }
 :root {
+  --shadow-panel: 0 18px 60px rgba(15,24,48,.16); --shadow-soft: 0 4px 18px rgba(15,24,48,.06);
   --bg: #f5f6fa; --bg2: #ffffff; --bg3: #f0f2f7; --fill: rgba(30,48,90,.06);
   --label: #172036; --label2: rgba(23,32,54,.62); --label3: rgba(23,32,54,.32);
   --sep: rgba(23,32,54,.12); --line: rgba(23,32,54,.07); --bar: rgba(245,246,250,.9);
@@ -625,3 +626,87 @@ button.per-arr:active { background: var(--fill); }
 .github-status{display:none;position:fixed;z-index:180;top:calc(env(safe-area-inset-top) + 58px);left:12px;right:12px;margin:auto;max-width:650px;padding:12px 16px;background:var(--bg);color:var(--label);border:1px solid var(--sep);border-radius:14px;box-shadow:0 4px 18px var(--sep);font-size:14px;text-align:center;pointer-events:none}
 .github-status.show{display:block}
 .github-status.warn{color:var(--red)}
+
+/* Рабочие панели: состояние, черновик и действия всегда доступны. */
+.sheet { box-shadow: var(--shadow-panel); }
+.sheet-state { margin: 8px 0 12px; padding: 10px 12px; background: var(--fill); color: var(--label2); font-size: 13px; border-radius: 10px; }
+.sheet-state[hidden] { display: none; }
+.sheet-bar .grab { height: 24px; top: 0; background: transparent; cursor: ns-resize; }
+.sheet-bar .grab::after { content: ''; position: absolute; height: 4px; width: 32px; top: 5px; left: 2px; background: var(--label3); border-radius: 4px; }
+.sheet-body { overscroll-behavior: contain; scroll-padding-bottom: 96px; }
+.sheet-form .sheet-body > .btn.blue[data-act=save] { position: sticky; bottom: 8px; z-index: 3; box-shadow: 0 0 0 8px var(--bg2), var(--shadow-soft); }
+.sheet-confirm { position: absolute; inset: 0; z-index: 5; background: var(--bar); display: grid; align-items: end; padding: 18px; overflow: auto; }
+.sheet-confirm > div { border: 1px solid var(--sep); background: var(--bg2); padding: 20px; border-radius: 18px; box-shadow: var(--shadow-panel); }
+.sheet-confirm h3 { font-size: 22px; margin: 0 0 8px; }
+.sheet-confirm p, .confirm-message { color: var(--label2); line-height: 1.5; }
+.btn.danger { color: var(--red); background: var(--fill); }
+.field-error { color: var(--red); font-size: 13px; margin: 6px 10px 12px; }
+[aria-invalid=true] { outline: 2px solid var(--red); outline-offset: 2px; }
+.draft-restore { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--fill); padding: 12px; border-radius: 12px; margin: 10px 0; font-size: 14px; }
+.draft-restore span { flex: 1; }
+.draft-restore button { border: 0; background: var(--bg2); color: var(--blue); padding: 10px; border-radius: 8px; cursor: pointer; min-height: 44px; }
+.toast { z-index: 80; }
+@media (max-width: 759px) {
+ .sheet[data-size=medium]:not(.sheet-form) { height: 58dvh; }
+ .sheet[data-size=large] { max-height: calc(100dvh - 20px - var(--safe-t)); }
+ .sheet[data-presentation=page] { height: calc(100dvh - var(--safe-t)); max-height: calc(100dvh - var(--safe-t)); border-radius: 0; }
+ .sheet-bar { min-height: 64px; }
+ .sheet-bar .nav-btn { min-height: 44px; font-size: 15px; }
+ .sheet-form:has(.sheet-body > .btn.blue[data-act=save]) .sheet-bar .done { display: none; }
+ .search .clear { width: 36px; height: 36px; top: 6px; right: 4px; background: transparent; color: var(--label2); }
+}
+@media (min-width: 1180px) {
+ .sheet[data-presentation=page] { width: min(1000px, calc(100vw - 260px)); max-width: min(1000px, calc(100vw - 260px)); }
+ body.app-on.sheet-on:has(.sheet[data-presentation=page]) .page { margin-right: 32px; }
+ .sheet-confirm { align-items: center; }
+}
+
+/* Рабочее место: компактные таблицы и ясные состояния вместо лишних окон. */
+[hidden] { display: none !important; }
+.work-toolbar, .table-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 10px 0 14px; }
+.work-toolbar .chip { font-size: 13px; padding: 10px 12px; }
+.work-icon { width: 44px; height: 44px; font-weight: 700; text-align: center; }
+.saved-view { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.saved-view > .cell { flex: 1; }
+.table-tools { font-size: 13px; color: var(--label2); justify-content: space-between; }
+.table-tools details { position: relative; }
+.table-tools summary { cursor: pointer; padding: 10px; color: var(--blue); }
+.table-tools details > div { position: absolute; right: 0; min-width: 210px; padding: 12px; z-index: 8; background: var(--bg2); box-shadow: var(--shadow-panel); border: 1px solid var(--sep); border-radius: 12px; }
+.table-tools label { display: flex; padding: 8px 0; gap: 10px; color: var(--label); }
+.table-scroll { overflow-x: auto; overscroll-behavior-x: contain; background: var(--bg2); border: 1px solid var(--sep); border-radius: 14px; }
+.work-table { border-collapse: separate; border-spacing: 0; width: 100%; min-width: 640px; font-size: 14px; text-align: left; }
+.work-table th { position: sticky; top: 0; z-index: 1; background: var(--bg3); font-weight: 600; color: var(--label2); white-space: nowrap; }
+.work-table th, .work-table td { padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.work-table th button, .table-open { border: 0; background: none; color: inherit; padding: 4px 0; text-align: left; cursor: pointer; }
+.work-table .table-open { color: var(--blue); font-weight: 600; min-height: 36px; }
+.work-table td:first-child, .work-table th:first-child { position: sticky; left: 0; background: var(--bg2); }
+.work-table th:first-child { background: var(--bg3); z-index: 2; }
+.work-table input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--blue); }
+.work-table .table-money { font-variant-numeric: tabular-nums; text-align: right; font-weight: 600; white-space: nowrap; }
+.work-table tbody tr:hover td { background: var(--fill); }
+.operation-item, .record-comments article, .file-row { padding: 16px 0; border-bottom: 1px solid var(--sep); }
+.operation-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 6px; }
+.operation-head b { font-size: 15px; }
+.operation-item .s, .record-extras .s, .payout-timeline .s { font-size: 13px; color: var(--label2); margin-top: 4px; }
+.operation-error { color: var(--red); font-size: 14px; }
+.record-comments p { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; margin: 6px 0; }
+.record-extras { margin-top: 24px; padding-top: 6px; }
+.file-row .cell { background: var(--bg2); border-radius: 10px; }
+.file-row b { font-size: 14px; overflow-wrap: anywhere; }
+.file-row .text-btn { font-size: 12px; padding: 8px; }
+.payout-timeline { list-style: none; padding: 14px 10px; margin: 10px 0 16px; border: 1px solid var(--sep); border-radius: 14px; background: var(--bg2); }
+.payout-timeline li { display: flex; gap: 12px; padding: 9px 0; font-size: 14px; color: var(--label2); }
+.payout-timeline .done { color: var(--label); }
+.timeline-dot { width: 23px; height: 23px; flex-shrink: 0; border: 1px solid var(--sep); border-radius: 50%; display: grid; place-items: center; font-size: 12px; }
+.done .timeline-dot { border-color: var(--green); color: var(--green); background: color-mix(in srgb, var(--green) 8%, var(--bg2)); }
+.conflict-panel { padding: 14px; border: 1px solid var(--orange); border-radius: 14px; margin-bottom: 16px; }
+.conflict-panel h3 { margin: 0; font-size: 18px; }
+.conflict-panel p { color: var(--label2); font-size: 14px; }
+.guide { line-height: 1.6; padding: 0 4px; }
+.guide li { padding: 7px 0; }
+@media (min-width:1180px) { .view-head { margin-top: 14px; }.work-toolbar { margin-top: 12px; }.view-head .subtitle { max-width: 42em; } }
+@media (max-width:759px) { .operation-head { align-items: flex-start; flex-direction: column; }.work-toolbar { gap: 6px; }.record-extras .work-toolbar .chip { flex: 1; }.table-scroll .work-table { min-width: 700px; } }
+
+.import-diff-row { padding: 14px; border-bottom: 1px solid var(--sep); font-size: 14px; }
+.import-diff-row summary { cursor: pointer; min-height: 32px; }
+.import-diff-row > div { padding: 5px 0; overflow-wrap: anywhere; }

@@ -49,6 +49,7 @@ async function fixture(base, target, width, options = {}) {
       const payload = Buffer.from(JSON.stringify({ sub: adm, role: 'authenticated', exp: 2000000000 })).toString('base64url');
       w.localStorage.setItem('sb-fixture-auth-token', JSON.stringify({ access_token: 'fixture.' + payload + '.fixture', refresh_token: 'fixture', token_type: 'bearer', expires_at: 2000000000, user: { id: adm, email: 'fixture@staff.zapisi.app' } }));
       if (options.cache) w.localStorage.setItem('sverka-cache', JSON.stringify(options.cache));
+      options.setup?.(w);
       w.fetch = async (input, init = {}) => {
         if (!state.online) throw new TypeError('Failed to fetch');
         const url = new URL(typeof input === 'string' ? input : input.url);

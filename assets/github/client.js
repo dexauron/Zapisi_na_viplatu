@@ -8,7 +8,7 @@ const readonly=new Set(['rep_history','summary_stats','open_invoices','docs_stat
 const deps={rep_history:['orders','payouts','docs'],summary_stats:['docs'],open_invoices:['docs','payouts'],docs_stats:['docs'],find_invoices:['docs','payouts'],search_invoices:['docs','payouts'],check_supplier_balances:['docs','reps'],get_debt_check:['docs','reps','debt_checks','debt_check_suppliers','debt_check_items'],export_debt_check:['docs','reps','debt_checks','debt_check_suppliers','debt_check_items'],debt_check_history:['reps','debt_check_items','debt_check_events']};
 function human(error){
  const code=error?.code||'';
- const labels={PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
+ const labels={FILE_TYPE_NOT_ALLOWED:'Поддерживаются PDF, фото, Excel, TXT и CSV. Проверьте формат файла',INVALID_FILE:'Не удалось прочитать файл',FILE_LIMIT:'В одной карточке можно хранить до 20 файлов',FILE_STORAGE_LIMIT:'Достигнут общий объём вложений 50 МБ. Обратитесь к администратору',WORKSPACE_LIMIT:'Достигнут объём обсуждений. Обратитесь к администратору',INVALID_COMMENT:'Комментарий: от 1 до 4000 символов',PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
  return {...error,code,message:labels[code]||error?.message||code||'Не удалось выполнить действие'};
 }
 class Query{
@@ -226,6 +226,7 @@ class Client{
     localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
    }
    this.checkAuth(generation,current);
+   request.uiId ||= crypto.randomUUID();request.createdAt ||= new Date().toISOString();request.label ||= this.operationLabel(operation);
    if(request.status==='rejected'){await this.clearRejected(key,request);throw request.error;}
    const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
    return this.finishRequest(key,fingerprint,request,current,save);
@@ -235,11 +236,13 @@ class Client{
  }
  async finishRequest(key,fingerprint,request,current,save){
   const generation=this.generation;this.checkAuth(generation,current);
-  if(request.status==='confirmed'){this.completed.set(key,request.final);return request.result;}
+  if(request.status==='confirmed'){this.completed.set(key,request.final);await this.recordOperation(request,'confirmed');return request.result;}
+  request.uiId ||= crypto.randomUUID();request.createdAt ||= new Date().toISOString();
+  await this.recordOperation(request,'pending');
   // Части публикуются заранее; бизнес-операция ожидает подтверждения каждой части.
   for(let i=request.done;i<request.parts.length;i++){this.checkAuth(generation,current);await this.provider.dispatch(request.parts[i]);}
   for(let i=request.done;i<request.parts.length;i++){
-   await this.wait(request.parts[i],current);this.checkAuth(generation,current);request.done=i+1;await save();
+   await this.wait(request.parts[i],current);this.checkAuth(generation,current);request.done=i+1;await save();await this.recordOperation(request,'pending');
    try{await this.provider.acknowledge(request.parts[i]);}catch{}
   }
   this.checkAuth(generation,current);
@@ -248,14 +251,18 @@ class Client{
   await this.provider.dispatch(request.final);
   try{
    const result=await this.wait(request.final,current);this.checkAuth(generation,current);
-   request.status='confirmed';request.result=result;await save();this.completed.set(key,request.final);
+   request.status='confirmed';request.result=result;await save();await this.recordOperation(request,'confirmed');this.completed.set(key,request.final);
    return result;
-  }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.clearRejected(key,request);}throw e;}
+  }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.recordOperation(request,'rejected');await this.clearRejected(key,request);}throw e;}
+ }
+ async workspace(input){
+  try{const generation=this.generation,operation={type:'workspace',input:JSON.parse(JSON.stringify(input))},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
  }
  async clearRejected(key,request){
   if(request.status!=='rejected')throw P.error('COMMAND_NOT_FINISHED');
   // Сам отказ уже проверен; удаление локальной записи не повторяет действие.
   // Следующее явное нажатие пользователя создаст новый UUID.
+  await this.recordOperation(request,'rejected');
   try{await this.provider.acknowledge(request.final);}catch{}
   localStorage.removeItem(key);
  }
@@ -265,11 +272,49 @@ class Client{
    localStorage.removeItem(key);this.completed.delete(key);
   }
  }
+ operationLabel(operation){
+  if(operation?.type==='admin')return 'Изменение учётной записи';
+  if(operation?.type==='workspace')return ({comment:'Комментарий',file:'Прикрепление файла',remove:'Удаление вложения'})[operation.input?.action]||'Изменение записи';
+  if(operation?.type==='rpc')return ({set_payout_paid:'Подтверждение выдачи денег',confirm_receipt:'Подтверждение получения',my_confirm_receipt:'Подтверждение получения',import_docs:'Импорт документов',import_reps:'Импорт представителей',finish_import:'Завершение импорта',start_debt_check:'Новая сверка',review_debt_item:'Проверка накладной',confirm_debt_supplier:'Подтверждение сверки',update_debt_check:'Изменение сверки'})[operation.name]||'Сохранение изменений';
+  const name={orders:'заказа',payouts:'выплаты',reps:'представителя',stores:'магазина'}[operation?.table]||'записи';
+  return (({insert:'Добавление ',update:'Изменение ',delete:'Удаление ',upsert:'Обновление '})[operation?.action]||'Сохранение ')+name;
+ }
+ async recordOperation(request,status){
+  const store=window.App?.privateStore;if(!store||!this.session.info())return;
+  const current=this.session.current;
+  const work=async()=>{
+   if(this.session.current!==current)return;
+   const list=await store.get('operations').catch(()=>[])||[];
+   if(this.session.current!==current)return;
+   const id=request.uiId||request.final;if(!id)return;
+   const old=list.find(x=>x.id===id),operation=request.operation;
+   // Учётные данные, содержимое файлов и большие импорты в журнал не дублируются.
+   const retry=!!operation&&status==='rejected'&&operation?.type!=='admin'&&operation?.type!=='uploaded'&&!(operation?.type==='workspace'&&operation.input?.action==='file')&&!['40001','ACCESS_DENIED','SESSION_CHANGED','COMMAND_EXPIRED'].includes(request.error?.code)&&P.canonical(operation).length<16000;
+   const item={id,createdAt:request.createdAt||old?.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString(),label:request.label||old?.label||this.operationLabel(operation),status,error:request.error?.message||null,done:request.done||0,total:request.parts?.length||0,record:operation?.type==='table'?{table:operation.table,id:operation.row?.id||operation.filters?.find(f=>f.column==='id')?.value}:old?.record||null,...(retry?{retryOperation:operation}:{})};
+   await store.set('operations',[item,...list.filter(x=>x.id!==id)].slice(0,100));
+   window.dispatchEvent(new Event('sverka-operations-changed'));
+  };
+  const run=()=>{const next=(this.journalWork||Promise.resolve()).catch(()=>{}).then(work);this.journalWork=next;return next;};
+  try{if(navigator.locks?.request)await navigator.locks.request('sverka-operations:'+this.store+':'+current.identity?.user?.id,run);else await run();}catch{}
+ }
+ async operations(){
+  await this.ensure();const current=this.session.current,list=await window.App?.privateStore?.get('operations').catch(()=>[])||[],prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
+  for(let i=0;i<localStorage.length;i++){
+   const key=localStorage.key(i);if(!key?.startsWith(prefix))continue;
+   try{const fingerprint=key.slice(prefix.length),r=await P.openKey(JSON.parse(localStorage.getItem(key)),current.profile.readKey,{format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint});this.checkAuth(this.generation,current);const id=r.uiId||r.final||fingerprint;if(list.some(x=>x.id===id))continue;list.push({id,label:r.label||this.operationLabel(r.operation),status:r.status||'pending',createdAt:r.createdAt||new Date().toISOString(),done:r.done||0,total:r.parts?.length||0,error:r.error?.message||null});}catch{}
+  }
+  return list.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+ }
+ async retryOperation(id){
+  const generation=this.generation,current=await this.ensure();this.checkAuth(generation,current);
+  const list=await this.operations();this.checkAuth(generation,current);const item=list.find(x=>x.id===id);if(!item||item.status!=='rejected'||!item.retryOperation)throw P.error('COMMAND_NOT_FINISHED');
+  return this.mutate(item.retryOperation,current);
+ }
  async monitor(){
   if(this.checking||this.activeWork.size||!this.session.info()||!navigator.onLine)return;
   this.checking=true;
   try{
-   const current=this.session.current,{queue}=await this.queue();
+   const generation=this.generation,current=this.session.current,{queue}=await this.queue();
    const prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
    for(let i=0;i<localStorage.length;i++){
     const key=localStorage.key(i);if(!key?.startsWith(prefix)||this.activeWork.has(key))continue;

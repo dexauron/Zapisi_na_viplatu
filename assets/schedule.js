@@ -22,7 +22,7 @@
   if (!token) return fail('Ссылка неполная', 'Попросите администратора прислать ссылку.');
 
   const { data, error } = await A.sb.rpc('get_payout_schedule', { p_token: token });
-  if (error) return fail('Нет связи', 'Проверьте интернет и обновите страницу.');
+  if (error) return ['ACCESS_DENIED','PROFILE_UNLOCK_FAILED','GITHUB_404','INVALID_ACCESS'].includes(error.code)?fail('Ссылка недействительна','Ссылка заменена или скопирована не полностью. Запросите актуальную ссылку в магазине.'):fail('Не удалось открыть график','Проверьте интернет и повторите позже.');
   if (!data) return fail('Ссылка недействительна', 'Ссылка заменена. Обратитесь к администратору.');
 
   const rows = data;

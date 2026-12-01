@@ -14,12 +14,13 @@
   let data, error;
   if (token) {
     ({ data, error } = await A.sb.rpc('get_rep_data', { p_token: token }));
-    if (error) return fail('Нет связи', 'Проверьте интернет и обновите страницу.');
+    if (error) return ['ACCESS_DENIED','PROFILE_UNLOCK_FAILED','GITHUB_404','INVALID_ACCESS'].includes(error.code) ? fail('Ссылка недействительна', 'Доступ отключён, ссылка изменена или скопирована не полностью. Запросите личную ссылку в магазине.') : fail('Не удалось открыть кабинет', error.status===403||error.status===429?'Сервис временно ограничил запросы. Подождите и обновите страницу.':'Проверьте интернет и обновите страницу.');
     if (!data) return fail('Ссылка недействительна', 'Доступ отключён или ссылка заменена. Обратитесь к администратору.');
   } else {
     let session = null;
     try { ({ data: { session } } = await rb.auth.getSession()); } catch { session = null; }
     if (!session) return loginForm();
+    if(session.user?.email?.endsWith('@'+STAFF_DOMAIN)) return fail('Это кабинет представителя','Вы вошли как сотрудник магазина.','<a class="btn blue" href="app.html">Открыть приложение</a>');
     ({ data, error } = await rb.rpc('my_rep_data'));
     if (error) {
       if (/JWT|token|401|PGRST30/i.test(error.message + (error.code || ''))) { await rb.auth.signOut({ scope: 'local' }).catch(() => {}); return loginForm(); }
@@ -62,11 +63,11 @@
       </form>`;
     document.getElementById('rl').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const f = e.target, b = f.querySelector('button'), u = f.login.value.trim().toLowerCase();
+      const f = e.target, b = f.querySelector('button'), u = f.elements.namedItem('login').value.trim().toLowerCase();
       if (b.disabled) return;
       b.disabled = true;
       try {
-        const { error } = await rb.auth.signInWithPassword({ email: u.includes('@') ? u : `${u}@${REP_DOMAIN}`, password: f.password.value });
+        const { error } = await rb.auth.signInWithPassword({ email: u.includes('@') ? u : `${u}@${REP_DOMAIN}`, password: f.elements.namedItem('password').value });
         if (error) throw error;
         location.reload();
       } catch (error) {

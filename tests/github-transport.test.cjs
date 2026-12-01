@@ -39,3 +39,9 @@ test('Сквозной тест отказывается подключатьс�
   assert.notEqual(result.status,0);assert.match(result.stderr,/LOCAL_TEST_DATABASE_REQUIRED/);assert.ok(!result.stderr.includes('private-value'));
  }
 });
+test('Браузер читает тот же коммит через API при недоступности raw; ключ не уходит на raw',async()=>{
+ const vm=require('node:vm'),fs=require('node:fs'),calls=[];
+ const context=vm.createContext({AbortSignal,JSON,Date,Map,window:{},fetch:async(url,options)=>{calls.push({url,options});if(url.startsWith('https://raw.'))throw TypeError('Failed to fetch');return {ok:true,status:200,headers:{get:()=>null},text:async()=>'{"encrypted":true}'};}});
+ context.window.SverkaGitProtocol={error:code=>Object.assign(Error(code),{code})};vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../assets/github/transport.js'),'utf8'),context);
+ const t=new context.window.SverkaGitTransport.Transport({repo:'example/test',store:'fixture'});t.token='fixture-token';const value=await t.read('data/v1/state.enc','a'.repeat(40));assert.equal(value.encrypted,true);assert.equal(calls[0].options.headers,undefined);assert.equal(calls[1].options.headers.Authorization,'Bearer fixture-token');assert.ok(calls[1].url.endsWith('?ref='+'a'.repeat(40)));assert.equal(calls[1].options.redirect,'error');
+});

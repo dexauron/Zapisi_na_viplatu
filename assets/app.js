@@ -733,11 +733,16 @@
   }
   // Переходы из любых списков: заказ, выплата
   function bindCells(root) {
-    root.querySelectorAll('.cell[data-id]').forEach((c) => c.addEventListener('click', () => orderDetail(c.dataset.id)));
-    root.querySelectorAll('.cell[data-pay]').forEach((c) => c.addEventListener('click', (e) => {
-      if (e.target.closest('[data-tick]')) { e.stopPropagation(); togglePaid(c.dataset.pay, c); return; }
-      payoutDetail(c.dataset.pay);
-    }));
+    if(A.lists&&!root.closest('.list-workspace')&&(root.id==='rtab'||root.id==='body'&&!['orders','payouts'].includes(st.tab))){
+      [...root.querySelectorAll('.list')].filter(list=>!list.closest('.list-workspace,.work-table-wrap')).forEach((list,n)=>{
+        const native=[...list.querySelectorAll('.cell[data-id],.cell[data-pay]')],rows=native.map(el=>{const kind=el.dataset.pay?'payouts':'orders',row=(kind==='payouts'?st.payouts:st.orders).find(r=>r.id===(el.dataset.pay||el.dataset.id));return row?{...row,_kind:kind,_html:el.outerHTML}:null;}).filter(Boolean);if(!rows.length)return;
+        const label=list.previousElementSibling?.textContent?.split('·')[0]?.trim()||String(n);
+        A.lists.mount(list,{key:'sections.'+st.tab+'.'+root.id+'.'+label,rows,group:'supplier',query:st.q[st.tab]||'',renderRow:r=>r._html,onPaint:bindCells,
+          meta:r=>{const rep=repById(r.rep_id),date=r.payout_date||r.expected_date||r.order_date,paid=r._kind==='payouts'&&r.status==='paid';return {id:r._kind+':'+r.id,supplierId:r.rep_id,representativeId:r.rep_id,supplier:repLabel(rep),representative:rep?.full_name,company:rep?.company,date,month:date?.slice(0,7),number:r.invoice_no||r.order_no||'',amount:r.amount,status:r._kind==='payouts'?A.payView(r.status).label:ordView(r).label,attention:!!r.link_review_required||!paid&&date<A.today(),...(r._kind==='payouts'?{debt:paid?0:A.toCents(r.amount),reserved:A.toCents(r.reserved_amount),paid:paid?A.toCents(r.amount):0}:{})};}});
+      });
+    }
+    root.querySelectorAll('.cell[data-id]').forEach(c=>c.onclick=()=>orderDetail(c.dataset.id));
+    root.querySelectorAll('.cell[data-pay]').forEach(c=>c.onclick=e=>{if(e.target.closest('[data-tick]')){e.stopPropagation();togglePaid(c.dataset.pay,c);return;}payoutDetail(c.dataset.pay);});
   }
   function payoutDetail(id) {
     const p = st.payouts.find((x) => x.id === id); if (!p) return;
@@ -914,6 +919,13 @@
     const ranked = A.rank(q, st.reps, repFields).filter(r => st.workFilter?.dir !== 'favorites' || st.favorites?.includes(r.id));
     if (!ranked.length) { setBody(A.emptyState(q ? 'Ничего не найдено' : 'Представителей нет', q ? '' : 'Нажмите «+», чтобы добавить')); return; }
     const waiting = waitingMap();
+    if(A.lists){
+      setBody('<div data-dir-list></div>');
+      A.lists.mount($('body').querySelector('[data-dir-list]'),{key:'app.dir',rows:ranked,query:q,group:'company',
+        meta:r=>({id:r.id,supplierId:r.id,representativeId:r.id,supplier:r.full_name,representative:r.full_name,company:r.company||'Без компании',status:r.active?'Активен':'Отключён',attention:!!waiting.get(r.id)}),
+        renderRow:r=>repCell(r,false,waiting),onPaint:root=>root.querySelectorAll('[data-rep]').forEach(b=>b.onclick=()=>repDetail(b.dataset.rep))});
+      return;
+    }
     // все торговые каждой компании (для числа в строке ИП), найденные — в порядке поиска
     const allBy = new Map();
     for (const r of st.reps) if (r.company && r.active) { const k = coKey(r.company); if (!allBy.has(k)) allBy.set(k, []); allBy.get(k).push(r); }
@@ -1119,7 +1131,10 @@
       if (docs.length > shown.length) html += `<div class="footer-note">Показаны последние ${shown.length} документов из ${docs.length}.</div>`;
       return html;
     }
-    function bindDocs() { box.querySelectorAll('[data-doc]').forEach((c) => c.addEventListener('click', () => docSheet(docById().get(c.dataset.doc)))); }
+    function bindDocs() {
+      const bind=root=>root.querySelectorAll('[data-doc]').forEach(c=>c.onclick=()=>docSheet(docById().get(c.dataset.doc)));
+      if(A.lists&&docs?.length){box.innerHTML=(window.Act?'<button class="btn plain" data-act="act">Акт сверки · PDF</button>':'')+'<div data-doc-list></div>';A.lists.mount(box.querySelector('[data-doc-list]'),{key:'rep.documents',rows:docs,group:'month',renderRow:docRow,onPaint:bind,meta:d=>({id:d.id,supplierId:id,representativeId:id,supplier:r.full_name,representative:r.full_name,company:r.company,date:d.at.slice(0,10),month:d.at.slice(0,7),number:d.in_no||d.num,amount:Number(d.inc)||Number(d.dec),status:d.deleted?'Удалён':docLabel(d),attention:!d.deleted&&d.kind==='in'&&Number(d.open)>0,...(d.kind==='in'&&!d.deleted?{debt:A.toCents(d.open)}:{})})});}else bind(box);
+    }
     function docSheet(d) {
       if (!d) return;
       const link = st.payouts.find((p) => p.doc_id === d.id), basis = d.basis_id ? docById().get(d.basis_id) : null;
@@ -1879,6 +1894,9 @@
       if (list.length > limit) html += '<button class="btn plain" type="button" data-more>Показать ещё</button>';
     }
     box.innerHTML = html;
+    if(A.lists){box.querySelectorAll('.list,[data-more]').forEach(el=>el.remove());const host=document.createElement('div');box.append(host);A.lists.mount(host,{key:'app.invoices',rows:matchedRows,query:q,group:view==='reps'?'supplier':'date',
+      renderRow:d=>{const r=repById(d.rep_id);return `<button class="cell" data-rep="${E(d.rep_id)}"><div class="main"><b>${E(r?.full_name||'—')}</b><div class="s">${E(A.docNo({...d,kind:'in'}))} · ${E(A.fmtShort(d.at.slice(0,10)))}</div></div><div class="r"><div class="amt">${A.fmtMoney(d.open)}</div>${A.pill(d.rec?A.payView(d.rec):{label:'Нет записи',c:'orange'})}</div></button>`;},
+      meta:d=>{const r=repById(d.rep_id);return {id:d.id,supplierId:d.rep_id,representativeId:d.rep_id,supplier:r?.full_name,representative:r?.full_name,company:r?.company,date:d.at.slice(0,10),month:d.at.slice(0,7),number:d.in_no||d.num,amount:d.open,status:d.rec?A.payView(d.rec).label:'Без записи',debt:A.toCents(d.open),attention:!d.rec};}});}
   }
   function oneClick(e) {
     if (st.tab !== 'sum') return;
@@ -2130,7 +2148,7 @@
     if (!box.isConnected) return;
     if (error) { box.innerHTML = A.emptyState('Не удалось загрузить историю'); return; }
     if (!data.length && range) { box.innerHTML = A.emptyState('За период изменений нет', 'Выберите другой период'); return; }
-    box.innerHTML = filter.entity_id ? (data.length ? `<div class="list">${histCells(data.slice().reverse())}</div>` : '') : histGrouped(data);
+    if(A.lists){A.lists.mount(box,{key:'history',rows:data,group:'date',renderRow:e=>histCells([e]),meta:e=>{const r=repById(e.rep_id),d=e.data||{};return {id:e.id,supplierId:e.rep_id||e.entity_id,representativeId:e.rep_id||e.entity_id,supplier:r?.full_name||d.full_name||d.kontr||'Общие события',representative:r?.full_name,company:r?.company,date:e.at.slice(0,10),month:e.at.slice(0,7),number:d.invoice_no||d.order_no||d.in_no||'',amount:d.amount,status:e.action,attention:e.action==='delete'};}});}else box.innerHTML = filter.entity_id ? (data.length ? `<div class="list">${histCells(data.slice().reverse())}</div>` : '') : histGrouped(data);
   }
   function historySheet() {
     const api = A.sheet({ title: 'История изменений', left: 'Закрыть', body: `
@@ -2763,16 +2781,23 @@
   }
   function mountWorkbenchViews(key){
     if(!['orders','payouts','dir'].includes(key))return;
-    const get=()=>({q:st.q[key]||'',seg:st.seg[key],per:st.per[key],filter:st.workFilter?.[key]||'all'});
-    const apply=value=>{st.workFilter||={};st.workFilter[key]=value.filter||'all';st.q[key]=value.q||'';if(value.seg)st.seg[key]=value.seg;if(value.per)st.per[key]=value.per;render();if(value.per)withRange(value.per);saveWorkbenchPreferences();};
+    const get=()=>({q:st.q[key]||'',seg:st.seg[key],per:st.per[key],filter:st.workFilter?.[key]||'all',list:A.lists?.get('app.'+key)});
+    const apply=value=>{if(value.list)A.lists?.set('app.'+key,value.list);st.workFilter||={};st.workFilter[key]=value.filter||'all';st.q[key]=value.q||'';if(value.seg)st.seg[key]=value.seg;if(value.per)st.per[key]=value.per;render();if(value.per)withRange(value.per);saveWorkbenchPreferences();};
     const common=[{label:'Все записи',value:{filter:'all',seg:'all'}},{label:'Избранные поставщики',value:{filter:'favorites',seg:'all'}}];
-    const builtins=key==='dir'?common.map(x=>({...x,value:{...x.value,seg:'reps'}})):[...common,{label:'Просроченные',value:{filter:'late',seg:'all',per:A.period('all')}},...(key==='payouts'?[{label:'Выданы, получение не подтверждено',value:{filter:'unreceived',seg:'paid',per:A.period('all')}},{label:'Проверить связь с накладной',value:{filter:'review',seg:'all',per:A.period('all')}}]:[])];
+    const builtins=key==='dir'?common.map(x=>({...x,value:{...x.value,seg:'reps'}})):[...common,{label:'Просроченные',value:{filter:'late',seg:'all',per:A.period('all')}},...(key==='payouts'?[{label:'Готовлю выплаты',value:{filter:'all',seg:'to_pay',list:{group:'date',sub:'supplier',density:'compact',closed:[],attention:false}}},{label:'Выданы, получение не подтверждено',value:{filter:'unreceived',seg:'paid',per:A.period('all')}},{label:'Проверить связь с накладной',value:{filter:'review',seg:'all',per:A.period('all')}}]:[])];
     A.savedViews($('body')||$('page'),{key,get,apply,builtins});
   }
   function mountWorkbenchTable(key,rows){
-    if(!st.tableMode?.[key])return;
     const columns=[{key:'rep',label:'Поставщик',required:true,value:r=>repLabel(repById(r.rep_id))},{key:'date',label:key==='payouts'?'Дата выплаты':'Ожидается',value:r=>key==='payouts'?r.payout_date:r.expected_date||r.order_date,format:A.fmtDate},{key:'number',label:'№ документа',value:r=>r.invoice_no||r.order_no||'—'},{key:'amount',label:'Сумма',required:true,money:true,value:r=>A.toCents(r.amount),format:v=>A.fmtMoney(v/100)},{key:'status',label:'Состояние',value:r=>key==='payouts'?A.payView(r.status).label:A.orderView({status:r.status,expected:r.expected_date}).label},{key:'comment',label:'Комментарий',value:r=>r.comment||''}];
-    A.mountWorkTable($('body'),{key,rows,columns,open:key==='payouts'?payoutDetail:orderDetail,registry:key==='payouts'?preparationRegistry:null});
+    if(st.tableMode?.[key]){A.mountWorkTable($('body'),{key,rows,columns,open:key==='payouts'?payoutDetail:orderDetail,registry:key==='payouts'?preparationRegistry:null});return;}
+    const body=$('body'),old=[...body.querySelectorAll('.list')].filter(el=>el.querySelector(key==='payouts'?'[data-pay]':'[data-id]'));
+    old.forEach(el=>{if(el.previousElementSibling?.classList.contains('section-h'))el.previousElementSibling.remove();el.remove();});
+    body.querySelectorAll('.past-sep').forEach(el=>el.hidden=true);
+    const host=document.createElement('div');body.append(host);
+    A.lists.mount(host,{key:'app.'+key,rows,query:st.q[key]||'',moneyLabels:key==='payouts'?{debt:'К выдаче'}:{},group:key==='payouts'?'date':'supplier',columns:st.tableMode?.[key]?columns:null,
+      meta:r=>{const rep=repById(r.rep_id),date=key==='payouts'?r.payout_date:r.expected_date||r.order_date,paid=key==='payouts'&&r.status==='paid';return {id:r.id,supplierId:r.rep_id,representativeId:r.rep_id,supplier:repLabel(rep),representative:rep?.full_name,company:rep?.company,date,month:date?.slice(0,7),number:r.invoice_no||r.order_no||'',amount:r.amount,status:key==='payouts'?A.payView(r.status).label:ordView(r).label,attention:!!r.link_review_required||!paid&&date<A.today(),...(key==='payouts'?{debt:paid?0:A.toCents(r.amount),reserved:A.toCents(r.reserved_amount),paid:paid?A.toCents(r.amount):0}:{})};},
+      renderRow:key==='payouts'?r=>payoutCell(r,false):r=>orderCell(r,false),onPaint:bindCells,
+      open:key==='payouts'?payoutDetail:orderDetail,registry:key==='payouts'?preparationRegistry:null});
   }
   function preparationRegistry(selected){
     if(!isAdmin())return;let rows=(selected||st.payouts).filter(p=>p.status!=='paid');let day=A.today();

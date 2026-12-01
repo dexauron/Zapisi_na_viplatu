@@ -20,8 +20,8 @@
 
   function manualSteps(out) {
     const good=out.suppliers.filter(ready), byId=new Map(good.map(s=>[s.rep_id,s])), steps=[];
-    for(const i of out.cash_items||[])if(byId.has(i.rep_id)&&cents(i.amount)>0){const s=byId.get(i.rep_id);steps.push({kind:'РКО',supplier:s.name,company:s.company||'',number:i.invoice_no||i.num||'',date:i.paid_on,amount:cents(i.amount),action:'Отразить ранее выданные наличные. Повторно деньги не выдавать.',id:i.id});}
-    for(const s of good){const p=plan(s.base,s.actual_balance,s.cash);if(p.adjustment)steps.push({kind:'Корректировка',supplier:s.name,company:s.company||'',number:'',date:out.check.as_of,amount:Math.abs(p.adjustment),action:p.adjustment>0?'Уменьшить долг / увеличить аванс':'Увеличить долг / уменьшить аванс',id:s.rep_id});}
+    for(const i of out.cash_items||[])if(byId.has(i.rep_id)&&cents(i.amount)>0){const s=byId.get(i.rep_id);steps.push({kind:'РКО',supplier:s.name,company:s.company||'',number:i.invoice_no||i.num||'',date:i.paid_on,amount:cents(i.amount),action:'Отразить ранее выданные наличные. Повторно деньги не выдавать.',id:i.id,rep_id:i.rep_id,sourceVersion:s.version,confirmedAt:s.confirmed_at,targetBalance:s.actual_balance});}
+    for(const s of good){const p=plan(s.base,s.actual_balance,s.cash);if(p.adjustment)steps.push({kind:'Корректировка',supplier:s.name,company:s.company||'',number:'',date:out.check.as_of,amount:Math.abs(p.adjustment),action:p.adjustment>0?'Уменьшить долг / увеличить аванс':'Увеличить долг / уменьшить аванс',id:s.rep_id,rep_id:s.rep_id,sourceVersion:s.version,confirmedAt:s.confirmed_at,targetBalance:s.actual_balance});}
     return steps;
   }
   function invoiceFields(i,s={},fmt=v=>v) {const date=(i.doc_at||'').slice(0,10);return {names:[s.name,s.ext_key],companies:[s.company],phones:[s.phone],numbers:[i.invoice_no,i.num],amounts:[i.base_open,i.invoice_amount,i.actual,i.missing_cash],dates:[date,fmt(date)],text:[i.reason]};}
@@ -56,6 +56,7 @@
         <div class="footer-note">Возьмите бумажную накладную, найдите её и подтвердите оставшийся долг. Галочка означает проверенную сумму.
         Непроверенные строки остаются неизвестными. Выплаты и документы 1С не меняются.</div><label class="field"><input type="checkbox" data-factual-deleted ${showDeleted ? 'checked' : ''}> Показать удалённые сверки</label><div data-factual-checks>${A.skeleton(3)}</div>` });
       bind(api, '[data-factual-new]', () => create());
+      A.privateStore?.get('factual.resume').then(resume=>{if(!live(api)||!resume?.checkId)return;const b=document.createElement('button');b.className='btn plain';b.textContent='Продолжить последнюю проверку';b.onclick=async()=>{try{const d=await call('get_debt_check',{p_check:resume.checkId,p_rep:resume.repId});if(!live(api))return;const s=d.suppliers[0],item=d.items.find(i=>i.id===resume.itemId);if(d.check.deleted_at||s?.stale||!item)return suppliers(resume.checkId);edit(item,s,d.check,()=>supplier(resume.checkId,resume.repId));}catch(e){if(live(api))fail(e);}};api.body.prepend(b);}).catch(()=>{});
       api.body.querySelector('[data-factual-deleted]').addEventListener('change',(e)=>home(e.target.checked));
       bind(api, '[data-factual-check]', (button) => suppliers(button.dataset.factualCheck));
       try {
@@ -118,13 +119,13 @@
         api.body.innerHTML=events.length?`<div class="list">${events.map(e=>`<details class="cell static"><summary>${text(labels[e.action]||e.action)}${e.invoice_no?' · № '+text(e.invoice_no):''}${e.supplier_name?' · '+text(e.supplier_name):''} · ${text(e.actor_name||'Администратор')}<div class="s">${text(new Date(e.happened_at).toLocaleString('ru-RU'))}</div></summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${text(eventDetails(e))}</pre></details>`).join('')}</div>`:A.emptyState('Изменений пока нет');
       }catch(e){if(live(api))api.body.innerHTML=A.emptyState('Не удалось загрузить историю',e.message);}
     }
-    async function suppliers(checkId, query = '') {
+    async function suppliers(checkId, query = '', initialFilter='all') {
       const api = A.sheet({ title: 'Фактические долги', left: 'Назад', onBack: home, body: A.skeleton(5) });
       try {
         const data = await call('get_debt_check', { p_check: checkId }); if (!live(api)) return;
         const deleted = !!data.check.deleted_at;
         const rows = data.suppliers, done = deleted ? [] : rows.filter(ready), stale = rows.filter((s) => s.stale).length;
-        let supplierFilter='all', indexWork, indexRows=[], searchVersion=0, searchTimer;
+        let supplierFilter=initialFilter, indexWork, indexRows=[], searchVersion=0, searchTimer;
         let total = 0; for (const s of done) { total += cents(s.actual_balance); if (!Number.isSafeInteger(total)) throw new Error('Итог слишком велик'); }
         api.body.innerHTML = `<div class="section-h"><span>${text(data.check.title)}</span><span>${text(A.fmtDate(data.check.as_of))}</span></div>
           <div class="list"><div class="cell static"><div class="main">Поставщиков завершено</div><div class="value">${done.length} / ${rows.length}</div></div>
@@ -137,12 +138,16 @@
           <div class="list">${field('Универсальный поиск', `<input type="search" data-factual-search aria-label="Найти поставщика в бумажной сверке" placeholder="Поставщик, ИП, № накладной, сумма, дата" value="${text(query)}">`)}</div>
           <label class="field"><span>Показать поставщиков</span><select data-factual-filter><option value="all">Всех</option><option value="pending">Осталось проверить</option><option value="done">Завершённых</option><option value="stale">Документы изменились</option></select></label><div data-factual-suppliers></div><div data-search-items></div><button class="btn plain" data-factual-home>Все сверки</button>`;
         A.recordExtras?.(api,{entity:'debt_checks',id:checkId});
+        api.body.querySelector('[data-factual-filter]').value=supplierFilter;
+        A.savedViews?.(api.body,{key:'factual.suppliers',get:()=>({q:query,filter:supplierFilter,list:A.lists?.get('factual.suppliers')}),apply:value=>{if(value.list)A.lists?.set('factual.suppliers',value.list);if(value.plan)openPlan(checkId,query);else suppliers(checkId,value.q||'',value.filter||'all');},builtins:[{label:'Проверяю бумагу',value:{filter:'pending',list:{group:'company',sub:'status',density:'compact',closed:[],attention:true}}},{label:'Ввожу корректировки в 1С',value:{plan:true,filter:'done'}}]});
+
         const draw = () => {
-          const result = A.rank(query, rows.filter(s=>supplierFilter==='all'||supplierFilter==='done'&&ready(s)||supplierFilter==='pending'&&!ready(s)||supplierFilter==='stale'&&s.stale), (s) => ({ names: [s.name, s.ext_key], companies: [s.company], phones: [s.phone], amounts: [s.base,s.actual_balance,s.actual_invoices,s.cash] }));
-          api.body.querySelector('[data-factual-suppliers]').innerHTML = result.length ? `<div class="list">${result.slice(0,150).map((s) =>
-            `<button class="cell action" data-factual-rep="${text(s.rep_id)}"><div class="main"><div class="t">${text(s.name)}</div>
-            <div class="s">${text([s.company, s.phone].filter(Boolean).join(' · '))}</div><div class="s">${s.stale ? 'Документы изменились' : ready(s) ? 'Проверено полностью' : `Не проверено накладных: ${s.unchecked}`}</div></div>
-            <div class="value">${text(money(ready(s) ? s.actual_balance : s.base))}<span class="chev">›</span></div></button>`).join('')}</div>${result.length>150 ? '<div class="footer-note">Показаны первые 150. Уточните поиск.</div>' : ''}` : A.emptyState('Поставщик не найден');
+          const result=A.rank(query,rows.filter(s=>supplierFilter==='all'||supplierFilter==='done'&&ready(s)||supplierFilter==='pending'&&!ready(s)||supplierFilter==='stale'&&s.stale),s=>({names:[s.name,s.ext_key],companies:[s.company],phones:[s.phone],amounts:[s.base,s.actual_balance,s.actual_invoices,s.cash]}));
+          const render=s=>`<button class="cell action" data-factual-rep="${text(s.rep_id)}"><div class="main"><div class="t">${text(s.name)}</div><div class="s">${text([s.company,s.phone].filter(Boolean).join(' · '))}</div><div class="s">${s.stale?'Документы изменились':ready(s)?'Проверено полностью':`Не проверено накладных: ${s.unchecked}`}</div></div><div class="value">${text(money(ready(s)?s.actual_balance:s.base))}<span class="chev">›</span></div></button>`;
+          const host=api.body.querySelector('[data-factual-suppliers]');
+          if(A.lists)A.lists.mount(host,{key:'factual.suppliers',rows:result,query,group:'company',renderRow:render,
+            meta:s=>({id:s.rep_id,supplierId:s.rep_id,representativeId:s.rep_id,supplier:s.name,representative:s.name,company:s.company,status:s.stale?'Документы изменились':ready(s)?'Проверено':'Не завершено',attention:!ready(s),...(ready(s)?{debt:Math.max(0,-cents(s.actual_balance)),advance:Math.max(0,cents(s.actual_balance))}:{unchecked:Math.abs(cents(s.base))})})});
+          else host.innerHTML='<div class="list">'+result.map(render).join('')+'</div>';
         };
         bind(api, '[data-factual-settings]', () => settings(data.check, () => suppliers(checkId, query)));
         bind(api, '[data-factual-audit]', () => audit(data.check, () => suppliers(checkId, query)));
@@ -161,9 +166,7 @@
         draw();if(query.trim())searchAll();api.body.querySelector('[data-factual-search]').addEventListener('input', e=>{query=e.target.value;searchVersion++;draw();clearTimeout(searchTimer);searchTimer=setTimeout(searchAll,180);});
         api.body.querySelector('[data-factual-filter]').addEventListener('change',e=>{supplierFilter=e.target.value;draw();});
         bind(api,'[data-search-invoice]',b=>{const i=indexRows.find(i=>i.id===b.dataset.searchInvoice);if(i)supplier(checkId,i.rep_id,query,i.invoice_no||i.num,true);});
-        bind(api,'[data-factual-plan]',async()=>{
-          try{const out=await call('export_debt_check',{p_check:checkId});if(!live(api))return;const steps=manualSteps(out);A.sheet({title:'План ручного ввода в 1С',left:'Назад',onBack:()=>suppliers(checkId,query),body:'<p class="footer-note">Сначала отразите пропущенные РКО, затем корректировки. Это план действий: приложение не проводит документы в 1С. После ввода загрузите свежие данные и повторите сверку. Вид документа, договор, фирму и кассу проверьте в своей 1С.</p>'+ (steps.length?steps.map((x,n)=>`<div class="cell static"><div class="main"><b>${n+1}. ${text(x.kind)} · ${text(x.supplier)}</b><div>${text(x.company)}${x.number?' · № '+text(x.number):''}</div><div class="s">${text(A.fmtDate(x.date))} · ${text(x.action)}</div></div><b>${text(A.fmtMoney(x.amount/100))}</b></div>`).join(''):A.emptyState('У завершённых поставщиков нет действий для ввода'))});}catch(e){if(live(api))fail(e);}
-        });
+        bind(api,'[data-factual-plan]',()=>openPlan(checkId,query));
         bind(api, '[data-factual-rep]', (button) => supplier(checkId, button.dataset.factualRep, query));
         bind(api, '[data-factual-home]', () => home());
         let exporting = false;
@@ -171,6 +174,7 @@
           if (exporting) return; exporting = true; api.busy(true);
           try {
             const out = await call('export_debt_check', { p_check: checkId }); if (!live(api)) return;
+            const planBoot=await sb.rpc('app_bootstrap');if(planBoot.error)throw planBoot.error;if(!live(api))return;const planMarks=planBoot.data?.github?.workspace?.['debt_checks:'+checkId]?.plan||{},stepRows=[];for(const [n,x] of manualSteps(out).entries()){const mark=planMarks[x.kind+':'+x.id],matches=mark?.done&&mark.fingerprint===await root.SverkaGitProtocol.hash(x);stepRows.push([n+1,x.kind,x.supplier,x.company,x.number,x.date,x.amount/100,x.action,matches?'Отмечено как введённое '+mark.enteredOn:'',matches?mark.number:'',x.id]);}if(!live(api))return;
             const good = out.suppliers.filter(ready), byId = new Map(good.map((s) => [s.rep_id,s]));
             if (!good.length) throw new Error('Нет завершённых сверок с актуальными документами');
             const corrections = good.map((s) => { const p=plan(s.base,s.actual_balance,s.cash); return [s.name,s.company||'',s.phone||'',p.base/100,p.cash/100,p.after/100,p.adjustment/100,p.actual/100,checkId,s.rep_id]; });
@@ -179,7 +183,7 @@
               { name:'Корректировки',head:['Поставщик','ИП / компания','Телефон','Остаток 1С со знаком','Пропущенные РКО','После ввода РКО','Корректировка со знаком','Фактический остаток со знаком','ID сверки','ID поставщика'],widths:[30,26,18,20,20,20,24,26,38,38],rows:corrections },
               { name:'Пропущенные РКО',head:['Поставщик','ИП / компания','№ накладной','Дата накладной','Сумма РКО','Фактическая дата выдачи','Основание / причина','ID позиции','ID накладной в программе','ID сверки'],widths:[30,26,20,16,18,22,45,38,38,38],rows:cash },
               { name:'Статусы поставщиков',head:['Поставщик','ИП / компания','Статус','Не проверено накладных'],widths:[30,26,30,25],rows:out.suppliers.map((s)=>[s.name,s.company||'',s.stale?'Документы изменились':ready(s)?'Завершено':'Не завершено',s.unchecked]) },
-              { name:'План ввода в 1С',head:['Шаг','Действие','Поставщик','ИП / компания','№ накладной','Дата','Сумма','Что сделать','Отметка о вводе в 1С','Номер созданного документа','ID источника'],widths:[10,20,30,26,22,18,18,65,25,30,38],rows:manualSteps(out).map((x,n)=>[n+1,x.kind,x.supplier,x.company,x.number,x.date,x.amount/100,x.action,'','',x.id]) },
+              { name:'План ввода в 1С',head:['Шаг','Действие','Поставщик','ИП / компания','№ накладной','Дата','Сумма','Что сделать','Отметка о вводе в 1С','Номер созданного документа','ID источника'],widths:[10,20,30,26,22,18,18,65,25,30,38],rows:stepRows },
               { name:'Как использовать',head:['Порядок','Действие'],widths:[12,110],rows:[
                 [1,'Это список для ручного ввода или будущего проверенного загрузчика. Файл сам не создаёт документы 1С.'],
                 [2,'РКО: только деньги, которые уже фактически выданы наличными, но не отражены в 1С. Не выдавайте их повторно.'],
@@ -193,6 +197,29 @@
         });
       } catch (e) { if (live(api)) { api.body.innerHTML = A.emptyState('Не удалось открыть сверку',e.message)+'<button class="btn plain" data-factual-home>Все сверки</button>'; bind(api,'[data-factual-home]',()=>home()); } }
     }
+    async function openPlan(checkId,query=''){
+      const api=A.sheet({title:'Загружаем план…',left:'Назад',onBack:()=>suppliers(checkId,query),body:A.skeleton(4)});
+      try{
+        const out=await call('export_debt_check',{p_check:checkId});
+        const boot=await sb.rpc('app_bootstrap');if(boot.error)throw boot.error;if(!live(api))return;
+        let workspace=boot.data?.github?.workspace?.['debt_checks:'+checkId]||{version:0,plan:{}};
+        const steps=manualSteps(out),P=root.SverkaGitProtocol,hashes=new Map();
+        for(const x of steps)hashes.set(x.kind+':'+x.id,await P.hash(x));if(!live(api))return;
+        let balances=null;const marks=Object.entries(workspace.plan||{}).filter(([,m])=>m.done).map(([step,m])=>({...m,step}));
+        if(marks.some(m=>out.suppliers.find(s=>s.rep_id===m.repId)?.stale))try{balances=await call('check_supplier_balances',{p_as_of:out.check.as_of});}catch{}
+        if(!live(api))return;
+        api.body.innerHTML='<p class="footer-note">Сначала отразите пропущенные РКО, затем корректировки. Приложение не проводит документы в 1С. Отметка ниже — сообщение сотрудника о ручном вводе. Вид документа, договор, фирму и кассу проверьте в своей 1С.</p><div data-plan-list></div><div data-plan-followup></div>';
+        const renderStep=x=>{const key=x.kind+':'+x.id,m=workspace.plan?.[key],done=m?.done&&m.fingerprint===hashes.get(key);return `<div class="cell static"><div class="main"><b>${text(x.kind)} · ${text(x.supplier)}</b><div>${text(x.company)}${x.number?' · № '+text(x.number):''}</div><div class="s">${text(A.fmtDate(x.date))} · ${text(x.action)}</div><p>${done?`Отмечено как введённое ${text(A.fmtDate(m.enteredOn))} · документ ${text(m.number)}`:'Ещё не отмечено как введённое'}</p><button class="chip" data-plan-mark="${text(key)}" ${sb.workspace?'':'disabled'}>${done?'Изменить отметку':'Отметить ручной ввод'}</button>${done?`<div class="s">${text(m.comment)} · ${text(m.author)}</div>`:''}</div><b>${text(A.fmtMoney(x.amount/100))}</b></div>`;};
+        const draw=()=>{const host=api.body.querySelector('[data-plan-list]');if(A.lists)A.lists.mount(host,{key:'factual.plan',rows:steps,group:'supplier',renderRow:renderStep,meta:x=>({id:x.kind+':'+x.id,supplierId:x.rep_id,representativeId:x.rep_id,supplier:x.supplier,representative:x.supplier,company:x.company,date:x.date,number:x.number,amount:x.amount/100,status:workspace.plan?.[x.kind+':'+x.id]?.done&&workspace.plan[x.kind+':'+x.id].fingerprint===hashes.get(x.kind+':'+x.id)?'Отмечено как введённое':'К вводу',attention:!(workspace.plan?.[x.kind+':'+x.id]?.done&&workspace.plan[x.kind+':'+x.id].fingerprint===hashes.get(x.kind+':'+x.id))})});else host.innerHTML=steps.map(renderStep).join('')||A.emptyState('Нет действий для ввода');};draw();api.el.querySelector('h3').textContent='План ручного ввода в 1С';
+        api.body.querySelector('[data-plan-followup]').innerHTML=marks.length?'<div class="section-h">Результат после изменения выгрузки</div>'+marks.map(m=>{const stale=out.suppliers.find(s=>s.rep_id===m.repId)?.stale,current=balances?.items?.find(s=>s.id===m.repId);let status=hashes.has(m.step)&&hashes.get(m.step)!==m.fingerprint?'План изменён — прежняя отметка не подтверждает текущий план':!hashes.has(m.step)&&!stale?'Действие больше не входит в текущий план — проверьте прежний ввод':'Ожидает изменения загруженных документов';if(stale)status=current?(cents(current.balance)===cents(m.targetBalance)?'Остаток поставщика на дату сверки совпал с планом':'Остаток на дату сверки пока отличается от плана'):'Документы изменились — выполните новую сверку';return `<p class="footer-note">${text(m.supplier)} · ${text(m.number)}: ${text(status)}. Совпадение остатка не подтверждает проведение конкретного документа.</p>`;}).join(''):'';
+        bind(api,'[data-plan-mark]',button=>{
+          const stepKey=button.dataset.planMark,x=steps.find(x=>x.kind+':'+x.id===stepKey),mark=workspace.plan?.[stepKey]||{};
+          const form=A.sheet({title:'Отметка ручного ввода',left:'Назад',draftKey:'plan:'+checkId+':'+stepKey,onBack:()=>openPlan(checkId,query),body:`<p class="footer-note">Это отметка о вашей работе в 1С. Приложение не создаёт РКО, корректировку или выплату.</p><div class="list">${field('Номер созданного документа',`<input name="plan-number" maxlength="120" value="${text(mark.number||'')}">`)}${field('Дата ввода',`<input name="plan-date" type="date" value="${text(mark.enteredOn||A.today())}">`)}${field('Комментарий',`<textarea name="plan-comment" maxlength="1000">${text(mark.comment||'')}</textarea>`)}</div><button class="btn blue" data-plan-save>Сохранить отметку</button>${mark.done?'<button class="btn plain" data-plan-undo>Снять отметку</button>':''}`});
+          let running=false;const save=async done=>{if(running||!live(form))return;const number=form.body.querySelector('[name=plan-number]').value.trim(),enteredOn=form.body.querySelector('[name=plan-date]').value,comment=form.body.querySelector('[name=plan-comment]').value.trim();if(done&&(!number||!enteredOn))return A.toast('Укажите номер документа и дату ввода',true);running=true;form.busy(true);try{const r=await sb.workspace({entity:'debt_checks',id:checkId,version:workspace.version,action:'plan',step:stepKey,fingerprint:hashes.get(stepKey),done,number,enteredOn,comment});if(r.error)throw r.error;if(live(form)){form.markSaved();openPlan(checkId,query);}}catch(e){if(live(form))fail(e);}finally{running=false;if(live(form))form.busy(false);}};
+          bind(form,'[data-plan-save]',()=>save(true));bind(form,'[data-plan-undo]',()=>save(false));
+        });
+      }catch(e){if(live(api))api.body.innerHTML=A.emptyState('Не удалось открыть план',e.message);}
+    }
     async function supplier(checkId, repId, parentQuery = '', invoiceQuery = '', all = false) {
       const api = A.sheet({ title: 'Накладные по факту', left: 'Назад', onBack: () => suppliers(checkId, parentQuery), body: A.skeleton(4) });
       try {
@@ -205,18 +232,23 @@
           <div class="cell static"><div class="main">Подтверждено по накладным</div><div class="value">${text(money(s.actual_invoices))}</div></div>
           <div class="cell static"><div class="main">Не проверено накладных</div><div class="value">${s.unchecked}</div></div></div>
           <div class="footer-note">${data.check.deleted_at?'Сверка удалена, доступен только просмотр.':s.stale?'Документы 1С изменились. Этот снимок доступен для просмотра. Создайте новую сверку после загрузки документов.':ready(s)?`Сверка завершена. Фактический остаток: ${text(money(s.actual_balance))}.`:'Отмечайте только проверенные бумажные накладные. Снятая галочка означает «не проверено». Если долг другой или деньги уже выдавали, откройте сумму.'}</div>
-          <button class="btn blue" data-factual-confirm ${s.stale?'disabled':''}>Завершить сверку поставщика</button>
+          <button class="btn plain" data-factual-next ${s.stale?'disabled':''}>Следующая непроверенная накладная</button><button class="btn blue" data-factual-confirm ${s.stale?'disabled':''}>Завершить сверку поставщика</button>
           <div class="list">${field('Найти накладную',`<input data-factual-invoice-search type="search" aria-label="Найти накладную в бумажной сверке" placeholder="Номер или сумма" value="${text(invoiceQuery)}">`)}
           ${field('Показать',`<select data-factual-all><option value="open" ${all?'':'selected'}>Долги и проверенные</option><option value="all" ${all?'selected':''}>Все накладные, включая закрытые</option></select>`)}</div>
           <div data-factual-items></div><button class="btn plain" data-factual-back>К поставщикам</button><button class="btn plain" data-factual-history>История 1С</button>`;
+        const renderItem=i=>`<div class="cell"><label class="factual-tick"><input type="checkbox" data-factual-tick="${text(i.id)}" aria-label="Проверена накладная ${text(i.invoice_no||i.num)}" ${i.actual!==null?'checked':''} ${s.stale?'disabled':''}></label><button class="factual-item" data-factual-item="${text(i.id)}"><span class="t">№ ${text(i.invoice_no||i.num)}</span><span class="s">${text(A.fmtDate(i.doc_at.slice(0,10)))} · по базе ${text(money(i.base_open))}</span><span class="s">${i.actual===null?'Не проверено':`По факту ${text(money(i.actual))}${cents(i.missing_cash)>0?' · пропущен РКО '+text(money(i.missing_cash)):''}`}</span></button><span class="chev">›</span></div>`;
         const draw=()=>{
-          const candidates=data.items.filter((i)=>all||cents(i.base_open)>0||i.actual!==null);
-          const rows=A.rank(invoiceQuery,candidates,(i)=>({numbers:[i.invoice_no,i.num],amounts:[i.base_open,i.invoice_amount,i.actual]}));
-          api.body.querySelector('[data-factual-items]').innerHTML=rows.length?`<div class="list">${rows.slice(0,limit).map((i)=>
-            `<div class="cell"><label class="factual-tick"><input type="checkbox" data-factual-tick="${text(i.id)}" aria-label="Проверена накладная ${text(i.invoice_no||i.num)}" ${i.actual!==null?'checked':''} ${s.stale?'disabled':''}></label>
-            <button class="factual-item" data-factual-item="${text(i.id)}"><span class="t">№ ${text(i.invoice_no||i.num)}</span><span class="s">${text(A.fmtDate(i.doc_at.slice(0,10)))} · по базе ${text(money(i.base_open))}</span>
-            <span class="s">${i.actual===null?'Не проверено':`По факту ${text(money(i.actual))}${cents(i.missing_cash)>0?' · пропущен РКО '+text(money(i.missing_cash)):''}`}</span></button><span class="chev">›</span></div>`).join('')}</div>${rows.length>limit?'<button class="btn plain" data-factual-more>Показать ещё</button>':''}`:A.emptyState('Накладных не найдено','Попробуйте другой номер или выберите все накладные');
+          const candidates=data.items.filter(i=>all||cents(i.base_open)>0||i.actual!==null),rows=A.rank(invoiceQuery,candidates,i=>({numbers:[i.invoice_no,i.num],amounts:[i.base_open,i.invoice_amount,i.actual]})),host=api.body.querySelector('[data-factual-items]');
+          if(A.lists)A.lists.mount(host,{key:'factual.items',rows,query:invoiceQuery,group:'status',renderRow:renderItem,
+            meta:i=>({id:i.id,supplierId:repId,representativeId:repId,supplier:s.name,representative:s.name,company:s.company,number:i.invoice_no||i.num,date:i.doc_at.slice(0,10),month:i.doc_at.slice(0,7),amount:i.actual===null?null:Number(i.actual),status:i.actual===null?'Не проверено':'Проверено',attention:s.stale||i.actual===null||cents(i.missing_cash)>0,...(i.actual===null?{unchecked:cents(i.base_open)}:{debt:cents(i.actual)})})});
+          else host.innerHTML='<div class="list">'+rows.slice(0,limit).map(renderItem).join('')+'</div>';
         };
+        const skipped=new Set();
+        const backToItems=()=>supplier(checkId,repId,parentQuery,invoiceQuery,all);
+        async function nextItem(currentId=null,skip=false){
+          try{if(skip&&currentId)skipped.add(currentId);const fresh=await call('get_debt_check',{p_check:checkId,p_rep:repId});if(!valid())return;const next=fresh.items.find(i=>i.actual===null&&i.id!==currentId&&!skipped.has(i.id));if(!next){A.toast('Непроверенных накладных в этом проходе больше нет');return backToItems();}const source=fresh.suppliers[0];edit(next,source,fresh.check,backToItems,{next:()=>nextItem(next.id),skip:()=>nextItem(next.id,true)});}catch(e){if(valid())fail(e);}
+        }
+        bind(api,'[data-factual-next]',()=>nextItem());
         draw();
         api.body.querySelector('[data-factual-invoice-search]').addEventListener('input',(e)=>{invoiceQuery=e.target.value;limit=100;draw();});
         api.body.querySelector('[data-factual-all]').addEventListener('change',(e)=>{all=e.target.value==='all';limit=100;draw();});
@@ -236,7 +268,8 @@
         bind(api,'[data-factual-confirm]',()=>confirmSupplier(data.check,s,()=>supplier(checkId,repId,parentQuery,invoiceQuery,all)));
       }catch(e){if(live(api)){api.body.innerHTML=A.emptyState('Не удалось открыть накладные',e.message)+'<button class="btn plain" data-factual-back>К поставщикам</button>';bind(api,'[data-factual-back]',()=>suppliers(checkId,parentQuery));}}
     }
-    function edit(i,s,check,back){
+    function edit(i,s,check,back,navigation={}){
+      A.privateStore?.set('factual.resume',{checkId:check.id,repId:s.rep_id,itemId:i.id}).catch(()=>{});
       const api=A.sheet({title:'Проверка накладной',draftKey:'debt-item:'+i.id,left:'Назад',onBack:back,body:`<div class="hero"><div class="who">${text(s.name)}</div><div class="amount">№ ${text(i.invoice_no||i.num)}</div><div class="who">${text(A.fmtDate(i.doc_at.slice(0,10)))}</div></div>
         <div class="footer-note">По базе осталось ${text(money(i.base_open))}. Сумма самой накладной ${text(money(i.invoice_amount))}.
         Указывайте именно оставшийся долг после уже учтённых оплат и возвратов.</div><div class="list">
@@ -246,9 +279,9 @@
         ${field('Причина / возврат / пояснение',`<textarea data-factual-reason maxlength="1000">${text(i.reason||'')}</textarea>`)}</div>
         <div class="footer-note">В поле РКО вводите только уже выданные наличные, которые ещё не отражены в 1С. Они будут вычтены из суммы обычной корректировки.
         Если долг закрыт возвратом или другой причиной, оставьте РКО равным нулю и напишите причину.</div>
-        <button class="btn blue" data-factual-save ${s.stale?'disabled':''}>Сохранить проверку</button><button class="btn plain" data-factual-edit-back>К накладным</button>`});
-      bind(api,'[data-factual-edit-back]',()=>api.goBack());let running=false;
-      bind(api,'[data-factual-save]',async()=>{
+        <button class="btn blue" data-factual-save ${s.stale?'disabled':''}>Сохранить проверку</button>${navigation.next?'<button class="btn blue" data-factual-save-next>Сохранить и следующая</button><button class="btn plain" data-factual-skip>Пропустить</button>':''}<button class="btn plain" data-factual-edit-back>К накладным</button>`});
+      bind(api,'[data-factual-edit-back]',()=>api.goBack());bind(api,'[data-factual-skip]',()=>{if(navigation.skip)navigation.skip();});let running=false;
+      bind(api,'[data-factual-save],[data-factual-save-next]',async button=>{
         if(running)return;
         try{
           const v=(name)=>api.body.querySelector(`[data-factual-${name}]`).value.trim();
@@ -258,7 +291,7 @@
           if(cash>0&&(!v('paid')||v('paid')>check.as_of))throw new Error('Укажите фактическую дату выдачи не позднее даты сверки');
           running=true;api.busy(true);
           await call('review_debt_item',{p_item:i.id,p_version:i.version,p_actual:decimal(actual),p_cash:decimal(cash),p_paid_on:cash>0?v('paid'):null,p_reason:v('reason')||null});
-          if(live(api)){api.markSaved?.();back();}
+          if(live(api)){api.markSaved?.();if(button.hasAttribute('data-factual-save-next')&&navigation.next)navigation.next();else back();}
         }catch(e){if(live(api))fail(e);}finally{running=false;if(live(api))api.busy(false);}
       });
     }

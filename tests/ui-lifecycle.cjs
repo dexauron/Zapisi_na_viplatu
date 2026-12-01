@@ -31,7 +31,7 @@ const json=data=>new Response(JSON.stringify(data),{status:200,headers:{'Content
  click('[data-factual-settings]');await until(()=>doc.querySelector('[data-check-delete]'));assert.match(doc.querySelector('[data-check-delete]').textContent,/Восстановить/);click('[data-check-delete]');await until(()=>!doc.querySelector('[data-check-delete]')&&check.deleted_at===null);
  click('[data-factual-audit]');await until(()=>doc.querySelector('.sheet:last-of-type').textContent.includes('История сверки')&&doc.querySelector('.sheet:last-of-type details'));
  assert.match(doc.querySelector('.sheet:last-of-type').textContent,/Удаление сверки/);assert.match(doc.querySelector('.sheet:last-of-type').textContent,/Восстановление сверки/);assert.match(doc.querySelector('.sheet:last-of-type').textContent,/Переименованная сверка/);
- w.history.back();await until(()=>!doc.querySelector('.sheet:last-of-type details')&&doc.querySelector('[data-factual-settings]'));
+ w.history.back();await until(()=>doc.querySelector('.sheet:last-of-type h3')?.textContent==='Фактические долги'&&doc.querySelector('[data-factual-settings]'));
  assert.ok(doc.querySelector('[data-factual-settings]'),'Browser Back returns to suppliers');assert.equal(writes.length,3);assert.equal(f.state.calls,0);assert.equal(f.errors.length,0,f.errors.join('; '));
  console.log('ok: rename, soft delete, restore, visible audit, one-level Back, Escape and browser Back');
  }finally{f?.dom.window.close();server.close();}})().catch(e=>{console.error(e);process.exitCode=1});

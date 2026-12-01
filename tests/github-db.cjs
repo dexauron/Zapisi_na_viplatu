@@ -121,6 +121,16 @@ let checks=0;const ok=(x,m)=>{assert.ok(x,m);checks++;};
  await run(profiles.admin,rpc('confirm_debt_supplier',{p_check:checkId,p_rep:rep,p_version:debt.suppliers[0].version,p_residual:0,p_base_verified:true}));
  const debtExport=await run(profiles.admin,rpc('export_debt_check',{p_check:checkId}));
  ok(debtExport.cash_items.some(i=>i.rep_id===rep),'План пропущенных РКО доступен через обработчик');
+ const W=require('../scripts/github/workspace.cjs'),extraPlan={workspace:{}},step=require('../assets/factual.js').manualSteps(debtExport)[0];
+ const planInput={entity:'debt_checks',id:checkId,version:0,action:'plan',step:step.kind+':'+step.id,fingerprint:await require('../assets/github/protocol.js').hash(step),done:true,number:'TEST-RKO-001',enteredOn:'2026-11-02',comment:'Вымышленная отметка ручного ввода'};
+ const entered=await W.execute(db,profiles.admin,planInput,extraPlan,{store:'fixture'});
+ ok(entered.data.version===1&&extraPlan.workspace['debt_checks:'+checkId].plan[planInput.step].number==='TEST-RKO-001','Отметка ручного ввода хранится отдельно от денег');
+ await assert.rejects(W.execute(db,profiles.employee,{...planInput,version:1},extraPlan,{store:'fixture'}),{code:'ACCESS_DENIED'});checks++;
+ await assert.rejects(W.execute(db,profiles.admin,planInput,extraPlan,{store:'fixture'}),{code:'40001'});checks++;
+ await assert.rejects(W.execute(db,profiles.admin,{...planInput,version:1,fingerprint:'changed'},extraPlan,{store:'fixture'}),{code:'40001'});checks++;
+ await assert.rejects(W.execute(db,profiles.admin,{...planInput,version:1,enteredOn:'2026-02-31'},extraPlan,{store:'fixture'}),{code:'INVALID_ARGUMENTS'});checks++;
+ const afterPlan=await run(profiles.admin,rpc('export_debt_check',{p_check:checkId}));ok(require('../assets/github/protocol.js').canonical(afterPlan)===require('../assets/github/protocol.js').canonical(debtExport),'Отметка ввода не меняет сверку, документы, суммы и факт выдачи');
+
  await run(profiles.admin,rpc('update_debt_check',{p_id:checkId,p_version:0,p_title:'Тест переноса',p_note:'Сохранить историю',p_deleted:true}));
  await assert.rejects(run(profiles.admin,rpc('export_debt_check',{p_check:checkId})));checks++;
  await run(profiles.admin,rpc('update_debt_check',{p_id:checkId,p_version:1,p_title:'Тест переноса',p_note:'Сохранить историю',p_deleted:false}));

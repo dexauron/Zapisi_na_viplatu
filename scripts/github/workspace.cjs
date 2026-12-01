@@ -20,7 +20,7 @@ function validateFile(file){
  return {name,type,size:bytes.length,data:Buffer.from(bytes).toString('base64')};
 }
 async function execute(db,actor,input,extra,{store,now=Date.now()}){
- if(!input||!Object.hasOwn(ENTITIES,input.entity)||!UUID.test(input.id||'')||!['comment','file','remove'].includes(input.action))throw P.error('INVALID_ARGUMENTS');
+ if(!input||!Object.hasOwn(ENTITIES,input.entity)||!UUID.test(input.id||'')||!['comment','file','remove','plan'].includes(input.action))throw P.error('INVALID_ARGUMENTS');
  const role=await actorContext(db,actor);
  if(!ENTITIES[input.entity].includes(role))throw P.error('ACCESS_DENIED');
  const found=(await db.query('select id from public."'+input.entity+'" where id=$1',[input.id])).rows.length;
@@ -39,6 +39,15 @@ async function execute(db,actor,input,extra,{store,now=Date.now()}){
   const id=randomUUID(),key=randomBytes(32).toString('base64'),audience='file_'+id,path='data/v1/files/'+id+'.enc';
   files.push({path,envelope:await S.sealKey({data:file.data},key,{store,audience,revision:1})});
   value.files.push({id,name:file.name,type:file.type,size:file.size,hash:await P.hash({data:file.data}),path,key,author,userId:actor.userId,at});
+ }else if(input.action==='plan'){
+  if(input.entity!=='debt_checks'||role!=='admin')throw P.error('ACCESS_DENIED');
+  if(typeof input.done!=='boolean'||typeof input.step!=='string'||input.step.length>80||typeof input.number!=='string'||input.number.length>120||typeof input.comment!=='string'||input.comment.length>1000||typeof input.enteredOn!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(input.enteredOn)||!Number.isFinite(Date.parse(input.enteredOn))||new Date(input.enteredOn).toISOString().slice(0,10)!==input.enteredOn||input.done&&!input.number.trim())throw P.error('INVALID_ARGUMENTS');
+  const out=await require('./postgres.cjs').execute(db,actor,{type:'rpc',name:'export_debt_check',args:{p_check:input.id}});await db.query('reset role');
+  const step=require('../../assets/factual.js').manualSteps(out).find(x=>x.kind+':'+x.id===input.step);
+  if(!step||await P.hash(step)!==input.fingerprint)throw P.error('40001');
+  value.plan??={};value.planHistory??=[];if(value.planHistory.length>=5000)throw P.error('WORKSPACE_LIMIT');
+  const mark={done:input.done,number:input.number.trim(),enteredOn:input.enteredOn,comment:input.comment.trim(),fingerprint:input.fingerprint,repId:step.rep_id,supplier:step.supplier,targetBalance:step.targetBalance,at,author,userId:actor.userId};
+  value.plan[input.step]=mark;value.planHistory.push({step:input.step,...mark});
  }else{
   const item=[...value.comments,...value.files].find(x=>x.id===input.itemId&&!x.deleted);
   if(!item||role!=='admin'&&item.userId!==actor.userId)throw P.error('ACCESS_DENIED');item.deleted=true;item.deletedBy=actor.userId;item.deletedAt=at;

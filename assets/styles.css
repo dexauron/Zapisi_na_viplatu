@@ -718,3 +718,11 @@ button.per-arr:active { background: var(--fill); }
 .list-tools .chip{min-height:44px}.list-group-head b{overflow-wrap:anywhere}
 
 .list-workspace[data-selecting=false] .list-select{display:none}
+
+/* Порядок дат и группы ИП в общей ссылке торговых. */
+.list-date-order{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.list-date-order select{min-height:44px;max-width:100%;padding:8px;border:1px solid var(--sep);border-radius:8px;background:var(--bg2);color:var(--label)}
+.list-date-order select:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+[data-schedule-company]{margin:12px 0;border:1px solid var(--sep);border-radius:var(--r);background:var(--bg2)}
+[data-schedule-company]>summary{cursor:pointer;min-height:56px}
+[data-schedule-company]>.list{margin:0;border:0}

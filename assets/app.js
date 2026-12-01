@@ -2725,13 +2725,14 @@
     refreshing = true;
     const y = window.scrollY;
     try {
-      if (await loadAll()) { lastLoad = Date.now(); if (st.me && !document.querySelector('.sheet')) { render(); window.scrollTo(0, y); } if (byUser) A.toast('Обновлено'); }
+      if (await loadAll()) { lastLoad = Date.now(); if (st.me && !document.querySelector('.sheet')) { render(); window.scrollTo(0, y); } if (byUser) A.toast('Обновлено'); return true; }
+      return false;
     } finally { refreshing = false; }
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  window.addEventListener('focus', () => refresh());
-  setInterval(() => refresh(true), 60000);
-  window.addEventListener('sverka-github-confirmed',()=>refresh(true));
+  A.watchUpdates({client:sb,scope:()=>accountId,
+    blocked:()=>!st.me||refreshing||!!document.querySelector('.sheet')||!!document.activeElement?.matches('input, textarea, select')||queue.length>0||sb.activeWork?.size>0,
+    read:async()=>null,apply:()=>refresh(true,false,true)});
+
 
 
   // ---------- персональное рабочее место ----------

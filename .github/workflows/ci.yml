@@ -43,6 +43,7 @@ jobs:
           node tests/ui-fast-start.cjs
           node tests/ui-premium.cjs
           node tests/ui-links.cjs
+          node tests/ui-live-updates.cjs
       - name: Все подключённые файлы существуют, ключей в коде нет
         run: |
           for page in index.html app.html list.html; do
@@ -97,6 +98,28 @@ jobs:
           DB_URL: postgresql://supabase_admin:postgres@127.0.0.1:54322/postgres
           LIVE_AUTH_TEST_ONLY: 'true'
         run: node tests/github-auth-live.cjs
+
+  worker-runtime:
+    name: Лёгкий обработчик — PostgreSQL и права
+    runs-on: ubuntu-24.04
+    env:
+      PGOPTIONS: '-c sverka.github_write_allowed=test-only'
+      DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+      - run: |
+          npm ci --prefix scripts/github --ignore-scripts
+          npm ci --prefix tests --ignore-scripts
+      - run: bash scripts/github/start-worker-db.sh
+      - run: |
+          bash supabase/tests/run.sh
+          node tests/github-db.cjs
+          node tests/github-client-db.cjs
 
   functions:
     name: Серверные функции — типы и линтер

@@ -349,7 +349,7 @@ class Client{
    if(request.status==='rejected'){this.status(request.error.message,true);await this.clearRejected(key,request);i--;continue;}
     const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
     const work=this.finishRequest(key,fingerprint,request,current,save);this.activeWork.set(key,work);
-    work.then(()=>window.dispatchEvent(new Event('sverka-github-confirmed'))).catch(e=>{this.status(human(e).message,true);window.dispatchEvent(new Event('sverka-github-confirmed'));}).finally(()=>this.activeWork.delete(key));
+    work.then(()=>{if(this.session.current===current&&this.activeWork.size<=1)this.status('');window.dispatchEvent(new Event('sverka-github-confirmed'));}).catch(e=>{this.status(human(e).message,true);window.dispatchEvent(new Event('sverka-github-confirmed'));}).finally(()=>this.activeWork.delete(key));
    }
    for(const item of queue.list()){
     if(this.waits.has(item.id))continue;

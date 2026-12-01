@@ -88,10 +88,19 @@ const invoice = { id: '55555555-5555-4555-8555-555555555555', rep_id: rep, in_no
     ok(!r.doc.querySelector('#list .section-h'), 'Поиск в кабинете не смешивает релевантность с месяцами');
     ok(r.errors.length === 0, r.errors.join('; ')); r.dom.window.close();
     const s = await fixture(base, '/list.html#'+'b'.repeat(36), 390, { reps, pays }); windows.push(s.dom.window);
-    await s.until(() => s.doc.querySelector('[data-rep]'));
+    await s.until(() => s.doc.querySelector('#q'));
+    ok(!s.doc.querySelector('[data-rep]'), 'Общая ссылка сначала предлагает поиск вместо длинного списка');
     const si = s.doc.querySelector('#q'); si.value = '15 000,50'; si.dispatchEvent(new s.dom.window.Event('input', { bubbles: true })); si.dispatchEvent(new s.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     ok(s.doc.querySelector('#list').textContent.includes('ПФ-00012345'), 'Общий график ищет сумму с разделителями');
     ok(!s.doc.querySelector('#list').textContent.includes('12346'), 'Общий график не теряет копейки');
+    ok(s.doc.querySelector('#list').textContent.includes('Дата выплаты:'), 'Дата выплаты видна прямо в результате поиска');
+    s.doc.querySelector('[data-pick-rep]').click();
+    ok(s.doc.querySelector('#schedule-summary').textContent.includes('Иванов Иван'), 'Выбор себя ограничивает список представителем');
+    ok(!s.doc.querySelector('#list').textContent.includes('Иванов Пётр'), 'Посторонний представитель не мешает выбранному списку');
+    s.doc.querySelector('#schedule-all').click();
+    ok(s.doc.querySelectorAll('#list [data-rep]').length===3, 'Весь график можно открыть явно');
+    s.doc.querySelector('#schedule-self').click();
+    ok(!s.doc.querySelector('#list [data-rep]')&&s.doc.activeElement.id==='q', 'Найти себя возвращает к поиску без потери фокуса');
     ok(s.errors.length === 0, s.errors.join('; ')); s.dom.window.close();
     console.log('Search DOM PASS: '+checks+' checks; CSS rendering not tested');
   } finally { for (const w of windows) w.close(); server.close(); }

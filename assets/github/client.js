@@ -197,14 +197,14 @@ class Client{
     let result;
     try{result=await this.provider.checkResult(id);}catch(e){
      if(['ACCESS_DENIED','SESSION_CHANGED','SESSION_EXPIRED'].includes(e.code))throw e;
-     this.status('Нет подтверждения сохранения. Запрос остаётся в очереди.',true);await pause(6000);continue;
+     this.status('Нет связи с общей базой. Изменение остаётся в очереди.',true);await pause(6000);continue;
     }
     if(result.status==='confirmed'||result.status==='rejected'){
      if(result.status==='rejected')throw Object.assign(P.error(result.result.error.code),{receipt:true});
      this.transport.latest=null;window.dispatchEvent(new Event('sverka-github-confirmed'));return result.result.data;
     }
     if(result.status==='needs_review')throw P.error('COMMAND_EXPIRED');
-    this.status('Изменение отправлено. Ожидаем подтверждения сохранения…');
+    this.status('Сохраняем в общую базу… Одобрение администратора не требуется.');
     try{await this.provider.dispatch(id);}catch(e){if(e.code!=='QUEUE_SEND_UNKNOWN'&&!/GITHUB_|fetch|network/i.test(e.code||e.message))throw e;}
     await pause(6000);
    }
@@ -347,7 +347,7 @@ class Client{
      // Отдельный монитор не удаляет квитанцию: её ещё может ждать форма или задание.
      window.dispatchEvent(new Event('sverka-github-confirmed'));
      if(result.status==='rejected')this.status(human(result.result.error).message,true);
-    }else if(!this.activeWork.size)this.status(item.status==='needs_review'?'Проверьте неподтверждённые запросы перед повтором.':'Есть изменения, ожидающие подтверждения.');
+    }else if(!this.activeWork.size)this.status(item.status==='needs_review'?'Проверьте неподтверждённые запросы перед повтором.':'Идёт сохранение в общую базу.');
    }
    if(this.session.current!==current)return;
   }catch{}finally{this.checking=false;}

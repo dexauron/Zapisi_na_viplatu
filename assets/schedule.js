@@ -25,7 +25,7 @@
   if (error) return ['ACCESS_DENIED','PROFILE_UNLOCK_FAILED','GITHUB_404','INVALID_ACCESS'].includes(error.code)?fail('Ссылка недействительна','Ссылка заменена или скопирована не полностью. Запросите актуальную ссылку в магазине.'):fail('Не удалось открыть график','Проверьте интернет и повторите позже.');
   if (!data) return fail('Ссылка недействительна', 'Ссылка заменена. Обратитесь к администратору.');
 
-  const rows = data;
+  let rows = data;
   let q = '';
   page.innerHTML = `<div class="large-title">Записи на выплату</div>
     <div class="subtitle">${rows.length ? `${rows.length} ${plural(rows.length)} · ${A.fmtMoney(A.sum(rows))}` : ''}</div>
@@ -100,10 +100,10 @@
   }
 
   render();
-  let shownAt = Date.now();
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && Date.now() - shownAt > 60000 && !document.querySelector('.sheet')) location.reload();
-  });
+  const updates=A.watchUpdates({client:A.sb,scope:()=>A.sb.session?A.sb.session.info()?.actor:token,
+    blocked:()=>!!document.querySelector('.sheet')||!!document.activeElement?.matches('input, textarea, select'),
+    read:async()=>{const r=await A.sb.rpc('get_payout_schedule',{p_token:token});if(r.error)throw r.error;if(!r.data)throw Error('Нет доступа');return r.data;},
+    apply:next=>{const y=window.scrollY;rows=next;page.querySelector('.subtitle').textContent=rows.length?`${rows.length} ${plural(rows.length)} · ${A.fmtMoney(A.sum(rows))}`:'';render();window.scrollTo(0,y);}});
+  A.pullToRefresh(()=>updates.tick(true));
 
-  A.pullToRefresh(() => location.reload());
 })();

@@ -5,12 +5,12 @@
   const state = () => A.workbench?.data?.() || {};
   const when = value => value ? new Date(value).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
   A.openOperations = function () {
-    const api = A.sheet({ title: 'Сохранение изменений', body: '<p class="footer-note">Отправка и сохранение — разные этапы. Здесь виден результат каждого запроса.</p><button class="btn plain" data-refresh>Обновить состояние</button><div data-operations></div>' });
+    const api = A.sheet({ title: 'Сохранение изменений', body: '<p class="footer-note">Изменения сотрудников и администратора сохраняются без отдельного одобрения. Здесь виден результат записи в общую базу.</p><button class="btn plain" data-refresh>Обновить состояние</button><div data-operations></div>' });
     const paint = async () => {
       try {
         const rows = await A.sb.operations?.() || [], local = A.workbench?.localOperations?.() || [];
         if (api.closed) return;
-        const labels = { pending: 'Ожидает подтверждения', confirmed: 'Сохранено', rejected: 'Отклонено', needs_review: 'Нужна проверка' };
+        const labels = { pending: 'Сохраняется в общую базу', confirmed: 'Сохранено', rejected: 'Отклонено', needs_review: 'Нужна проверка' };
         api.body.querySelector('[data-operations]').innerHTML = [...local, ...rows].map(item => `<div class="operation-item"><div class="operation-head"><b>${E(item.label)}</b><span class="pill c-${item.status === 'confirmed' ? 'green' : item.status === 'rejected' ? 'red' : 'orange'}">${E(labels[item.status] || labels.pending)}</span></div><div class="s">${E(when(item.createdAt))}${item.total ? ' · подтверждено частей: ' + item.done + ' из ' + item.total : ''}</div>${item.error ? `<p class="operation-error">${E(item.error)}</p>` : ''}${item.status === 'pending' ? '<p class="s">Не создавайте такой же запрос повторно. Можно продолжать работу в других разделах.</p>' : ''}${item.retryOperation ? `<button class="btn plain" data-retry="${E(item.id)}">Повторить после исправления</button>` : ''}</div>`).join('') || A.emptyState('Ожидающих изменений нет', 'Новые запросы и их подтверждения появятся здесь.');
       } catch { if (!api.closed) api.body.querySelector('[data-operations]').innerHTML = A.emptyState('Не удалось проверить состояние', 'Проверьте связь и нажмите «Обновить состояние».'); }
     };

@@ -79,16 +79,16 @@
     });
   }
 
-  const orders = data.orders.map((o) => ({ ...o, view: A.orderView(o) }));
-  const payouts = data.payouts;
+  let orders = data.orders.map((o) => ({ ...o, view: A.orderView(o) }));
+  let payouts = data.payouts;
   // Документы 1С за полгода: приходы, оплаты, возвраты
   const shortNum = (n) => String(n || '').replace(/^\D+/, '').replace(/^0+(?=\d)/, '') || String(n || '');
   const DOC = { in: 'Накладная', pay: 'Оплата', ret: 'Возврат' };
-  const docs = (data.docs || []).map((d) => ({ ...d, date: d.at.slice(0, 10),
+  let docs = (data.docs || []).map((d) => ({ ...d, date: d.at.slice(0, 10),
     view: d.kind === 'in' ? (Number(d.open) > 0 ? { label: 'Не оплачено', c: 'orange' } : { label: 'Оплачено', c: 'green' })
       : d.kind === 'pay' ? { label: 'Оплата', c: 'green' } : d.kind === 'ret' ? { label: 'Возврат', c: 'orange' } : { label: 'Прочее', c: 'gray' } }));
   // Акт сверки: документы есть за полгода, долг до них = общий долг по 1С минус их сумма
-  const actBase = data.debt != null ? Number(data.debt) - docs.reduce((a, d) => a + Number(d.inc || 0) - Number(d.dec || 0), 0) : 0;
+  let actBase = data.debt != null ? Number(data.debt) - docs.reduce((a, d) => a + Number(d.inc || 0) - Number(d.dec || 0), 0) : 0;
   const openAct = () => window.Act.open({ party: [data.rep.company, data.rep.full_name].filter(Boolean).join(' · '),
     docs: docs.filter((d) => d.inc != null), base: actBase, minDate: docs.reduce((m, d) => (!m || d.date < m ? d.date : m), null) });
   const actual = (o) => {
@@ -255,11 +255,22 @@
   function render() { renderPer(); renderStats(); renderList(); }
   render();
 
-  // Вернулись на вкладку через минуту и больше — показать свежие данные
-  let shownAt = Date.now();
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && Date.now() - shownAt > 60000 && !document.querySelector('.sheet')) location.reload();
-  });
+  const blocked=()=>!!document.querySelector('.sheet')||!!document.activeElement?.matches('input, textarea, select');
+  async function loadFresh(){
+    const r=token?await rb.rpc('get_rep_data',{p_token:token}):await rb.rpc('my_rep_data');
+    if(r.error)throw r.error;if(!r.data)throw Error('Нет доступа');return r.data;
+  }
+  const updates=A.watchUpdates({client:rb,scope:()=>rb.session?rb.session.info()?.actor:(token||'rep-session'),blocked,read:loadFresh,apply:next=>{
+    const y=window.scrollY;data=next;
+    orders=(data.orders||[]).map(o=>({...o,view:A.orderView(o)}));payouts=data.payouts||[];
+    docs=(data.docs||[]).map(d=>({...d,date:d.at.slice(0,10),view:d.kind==='in'?(Number(d.open)>0?{label:'Не оплачено',c:'orange'}:{label:'Оплачено',c:'green'}):d.kind==='pay'?{label:'Оплата',c:'green'}:d.kind==='ret'?{label:'Возврат',c:'orange'}:{label:'Прочее',c:'gray'}}));
+    actBase=data.debt!=null?Number(data.debt)-docs.reduce((a,d)=>a+Number(d.inc||0)-Number(d.dec||0),0):0;
+    document.getElementById('nav-title').textContent=data.rep.full_name;document.title=data.rep.full_name;
+    page.querySelector('.large-title').textContent=data.rep.full_name;
+    page.querySelector('.subtitle').textContent=[data.shop?`Магазин «${data.shop}»`:'',data.rep.company].filter(Boolean).join(' · ')||'Торговый представитель';
+    $('seg').innerHTML=[['orders','Заказы',orders.length],['payouts','Выплаты',payouts.length],['docs','Накладные',docs.length]].map(([key,title,n])=>`<button data-t="${key}" class="${st.tab===key?'on':''}">${title} · ${n}</button>`).join('');
+    render();window.scrollTo(0,y);
+  }});
+  A.pullToRefresh(()=>updates.tick(true));
 
-  A.pullToRefresh(() => location.reload());
 })();

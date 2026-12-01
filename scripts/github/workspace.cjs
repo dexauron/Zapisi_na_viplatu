@@ -43,8 +43,9 @@ async function execute(db,actor,input,extra,{store,now=Date.now()}){
   const item=[...value.comments,...value.files].find(x=>x.id===input.itemId&&!x.deleted);
   if(!item||role!=='admin'&&item.userId!==actor.userId)throw P.error('ACCESS_DENIED');item.deleted=true;item.deletedBy=actor.userId;item.deletedAt=at;
  }
- value.version++;value.updatedAt=at;extra.workspace[key]=value;
- if(Buffer.byteLength(JSON.stringify(extra.workspace))>8*1024*1024)throw P.error('WORKSPACE_LIMIT');
+ value.version++;value.updatedAt=at;const next={...extra.workspace,[key]:value};
+ if(Buffer.byteLength(JSON.stringify(next))>8*1024*1024)throw P.error('WORKSPACE_LIMIT');
+ extra.workspace=next;
  return {data:{version:value.version},files};
 }
 function visible(workspace,allowed){

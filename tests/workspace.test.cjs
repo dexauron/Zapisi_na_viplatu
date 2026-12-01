@@ -11,6 +11,20 @@ test('Персональная выдача: вложения только дл�
  const all={'payouts:1':{key:'private'},'orders:2':{text:'shared'},'unknown:2':{}};
  assert.deepEqual(W.visible(all,{orders:new Set(['2'])}),{'orders:2':{text:'shared'}});
 });
+
+test('Отказ по лимиту обсуждений не изменяет сохраняемый снимок',async()=>{
+ const id='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222';
+ const db={query:async sql=>{
+  if(sql.startsWith('select s.role'))return {rows:[{role:'admin',active:true,email:'fixture@test.local'}]};
+  if(sql.startsWith('select id from'))return {rows:[{id}]};
+  if(sql.startsWith('select full_name'))return {rows:[{full_name:'Тестовый сотрудник'}]};
+  if(/^(set local role|reset role|select set_config)/.test(sql))return {rows:[]};
+  throw Error('Unexpected SQL');
+ }};
+ const extra={workspace:{['orders:'+other]:{version:1,comments:[{text:'x'.repeat(8*1024*1024-2000)}],files:[]}}},before=structuredClone(extra);
+ await assert.rejects(W.execute(db,{kind:'staff',active:true,userId:id},{entity:'orders',id,version:0,action:'comment',text:'x'.repeat(4000)},extra,{store:'fixture'}),{code:'WORKSPACE_LIMIT'});
+ assert.deepEqual(extra,before);
+});
 test('Сравнение импорта сохраняет приоритет ведомости и показывает изменения',()=>{
  const old={title:'Приход',num:'001',year:2026,doc_at:'2026-11-01T00:00:00',kontr:'Компания',inc:100,dec:0,money_src:'v',deleted:false};
  const row={title:'Приход',num:'001',at:'2026-11-01T00:00:00',kontr:'Компания',inc:999,dec:0,src:'l'};

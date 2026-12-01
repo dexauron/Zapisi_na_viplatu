@@ -39,3 +39,11 @@ test('Выход во время подготовки записи не отпр
 test('Монитор после перезапуска возобновляет зашифрованный запрос с тем же UUID',async()=>{
  const run=fixture();assert.equal(await run(`(async()=>{const profile={id:'fixture',readKey:Buffer.alloc(32,7).toString('base64')},request={parts:[],done:0,final:'retained-uuid',operation:{type:'table',action:'delete',table:'orders'}},fingerprint=await P.hash(request.operation),key='sverka-github-request:fixture:fixture:'+fingerprint;current={profile};navigator.onLine=true;Object.defineProperty(localStorage,'length',{get:()=>values.size});localStorage.key=i=>[...values.keys()][i];localStorage.setItem(key,JSON.stringify(await P.sealKey(request,profile.readKey,{format:'sverka-request-v1',store:'fixture',actor:'fixture',key:fingerprint})));c.queue=async()=>({queue:{list:()=>[]}});let resumed=null;c.finishRequest=async(k,f,r)=>{resumed=r.final;};await SverkaGitClient.Client.prototype.monitor.call(c);return resumed==='retained-uuid';})()`),true);
 });
+
+test('Повтор из центра операций отменяется при смене учётной записи',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'old-profile'},userId:'old-user'};let sent=0;c.operations=async()=>{await c.signOut();current={profile:{id:'new-profile'},userId:'new-user'};return [{id:'old-operation',status:'rejected',retryOperation:{type:'table',table:'orders',action:'delete'}}];};c.mutate=async()=>{sent++;};try{await c.retryOperation('old-operation');return false;}catch(e){return e.code==='SESSION_CHANGED'&&sent===0;}})()`),true);
+});
+
+test('Комментарий не отправляется от новой учётки после ожидания входа',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'old-profile'},userId:'old-user'};let sent=0;c.ensure=()=>delayed;c.mutate=async()=>{sent++;};const pending=c.workspace({entity:'orders',id:'fixture',action:'comment',text:'Текст прежней учётки'});await c.signOut();current={profile:{id:'new-profile'},userId:'new-user'};release(current);const result=await pending;return result.error?.code==='SESSION_CHANGED'&&sent===0;})()`),true);
+});

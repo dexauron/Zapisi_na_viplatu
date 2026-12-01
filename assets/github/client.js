@@ -256,7 +256,7 @@ class Client{
   }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.recordOperation(request,'rejected');await this.clearRejected(key,request);}throw e;}
  }
  async workspace(input){
-  try{const current=await this.ensure();return {data:await this.mutate({type:'workspace',input:JSON.parse(JSON.stringify(input))},current),error:null};}catch(e){return {data:null,error:human(e)};}
+  try{const generation=this.generation,operation={type:'workspace',input:JSON.parse(JSON.stringify(input))},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
  }
  async clearRejected(key,request){
   if(request.status!=='rejected')throw P.error('COMMAND_NOT_FINISHED');
@@ -306,8 +306,9 @@ class Client{
   return list.sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
  }
  async retryOperation(id){
-  const list=await this.operations(),item=list.find(x=>x.id===id);if(!item||item.status!=='rejected'||!item.retryOperation)throw P.error('COMMAND_NOT_FINISHED');
-  const current=await this.ensure();return this.mutate(item.retryOperation,current);
+  const generation=this.generation,current=await this.ensure();this.checkAuth(generation,current);
+  const list=await this.operations();this.checkAuth(generation,current);const item=list.find(x=>x.id===id);if(!item||item.status!=='rejected'||!item.retryOperation)throw P.error('COMMAND_NOT_FINISHED');
+  return this.mutate(item.retryOperation,current);
  }
  async monitor(){
   if(this.checking||this.activeWork.size||!this.session.info()||!navigator.onLine)return;

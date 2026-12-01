@@ -42,6 +42,7 @@ jobs:
           node tests/ui-lifecycle.cjs
           node tests/ui-fast-start.cjs
           node tests/ui-premium.cjs
+          node tests/ui-links.cjs
       - name: Все подключённые файлы существуют, ключей в коде нет
         run: |
           for page in index.html app.html list.html; do

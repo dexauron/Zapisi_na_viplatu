@@ -24,7 +24,14 @@ class Transport{
   const work=(async()=>{
    let cached;try{cached=await this.cache?.get('ciphertext',id);}catch{}
    if(cached)return cached;
-   const response=await fetch('https://raw.githubusercontent.com/'+this.repo+'/'+head+'/'+path,{redirect:'error',cache:'force-cache',signal:AbortSignal.timeout(45000)});
+   let response;
+   try{
+    response=await fetch('https://raw.githubusercontent.com/'+this.repo+'/'+head+'/'+path,{redirect:'error',cache:'force-cache',signal:AbortSignal.timeout(12000)});
+    if(!response.ok&&response.status!==404)throw P.error('RAW_UNAVAILABLE');
+   }catch{
+    // Тот же зафиксированный коммит; ключ авторизации передаётся только api.github.com.
+    response=await fetch('https://api.github.com/repos/'+this.repo+'/contents/'+path+'?ref='+head,{redirect:'error',cache:'force-cache',signal:AbortSignal.timeout(15000),headers:{Accept:'application/vnd.github.raw+json',...(this.token?{Authorization:'Bearer '+this.token}:{})}});
+   }
    if(response.status===404&&optional)return null;
    if(!response.ok)throw Object.assign(P.error('GITHUB_'+response.status),{status:response.status});
    if(Number(response.headers.get('content-length'))>64*1024*1024)throw P.error('STATE_TOO_LARGE');

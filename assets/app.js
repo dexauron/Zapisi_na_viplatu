@@ -403,7 +403,7 @@
     const when = [o.order_no && '№ ' + o.order_no, A.orderWhen({ status: o.status, expected: o.expected_date, delivered_at: o.delivered_at }), actualNote(o), child ? '' : r?.company].filter(Boolean).join(' · ');
     const q = st.q[st.tab] || '';
     return `<button class="cell ${child === true ? 'child' : ''}" data-id="${o.id}"><div class="main"><div class="t"><b>${A.mark(r?.full_name || '—', q)}</b></div>
-      <div class="s">${o._pending ? '<span class="pending">● не отправлено</span> ' : ''}${E(when)}</div></div><div class="r"><div class="amt">${A.fmtMoney(o.amount)}</div>${A.pill(v)}</div></button>`;
+      <div class="s">${o._pending ? '<span class="pending">● синхронизируется</span> ' : ''}${E(when)}</div></div><div class="r"><div class="amt">${A.fmtMoney(o.amount)}</div>${A.pill(v)}</div></button>`;
   }
 
   function orderDetail(id) {
@@ -715,7 +715,7 @@
     return `<button class="cell pay ${paid ? 'paid' : ''} ${child ? 'child' : ''}" data-pay="${p.id}">
       ${isAdmin() ? `<span class="tick" data-tick role="checkbox" aria-checked="${paid}" aria-label="${paid ? 'Отменить выдачу' : 'Деньги выданы'}"></span>` : ''}
       <div class="main"><div class="t"><b>${A.mark(r?.full_name || '—', st.q[st.tab] || '')}</b></div>
-      <div class="s">${p._pending ? '<span class="pending">● не отправлено</span> ' : ''}${A.mark(sub ?? [A.fmtShort(p.payout_date), payNote(p)].filter(Boolean).join(' · '), st.q[st.tab] || '')}${paid && p.received_at ? ' · <span class="got">получил ✓</span>' : ''}${warn ? ` <span class="warn">${E(warn)}</span>` : ''}</div></div>
+      <div class="s">${p._pending ? '<span class="pending">● синхронизируется</span> ' : ''}${A.mark(sub ?? [A.fmtShort(p.payout_date), payNote(p)].filter(Boolean).join(' · '), st.q[st.tab] || '')}${paid && p.received_at ? ' · <span class="got">получил ✓</span>' : ''}${warn ? ` <span class="warn">${E(warn)}</span>` : ''}</div></div>
       <div class="r"><div class="amt">${A.fmtMoney(p.amount)}</div>${A.pill(A.payView(p.status))}</div></button>`;
   }
   async function togglePaid(id, cell) {

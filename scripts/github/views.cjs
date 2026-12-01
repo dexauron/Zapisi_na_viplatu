@@ -42,7 +42,7 @@ async function materialize(db,{store,profiles,previous={},workspace={}}){
       for(let i=0;i<16;i++){const id=table+'_'+i;parts[id]=buckets[i];tables[table].push(id);}
      }
      await db.query('reset role');
-     bootstrap.github??={};bootstrap.github.uploadCompression='gzip-v1';bootstrap.github.workspace=require('./workspace.cjs').visible(workspace,allowed);
+     bootstrap.github??={};bootstrap.github.uploadCompression='gzip-v1';bootstrap.github.bulkReconcile=true;bootstrap.github.workspace=require('./workspace.cjs').visible(workspace,allowed);
     }
    }
    await db.query('release savepoint read_view');

@@ -265,6 +265,9 @@ class Client{
    return result;
   }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.recordOperation(request,'rejected');await this.clearRejected(key,request);}throw e;}
  }
+ async reconcileMany(reps){
+  try{const generation=this.generation,operation={type:'reconcile_many',reps:clone(reps)},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
+ }
  async workspace(input){
   try{const generation=this.generation,operation={type:'workspace',input:JSON.parse(JSON.stringify(input))},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
  }

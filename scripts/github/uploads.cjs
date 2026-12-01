@@ -39,7 +39,7 @@ async function assemble(profile,op,extra,{store,key,now,read}){
    operation=JSON.parse(decoder.decode(bytes));
   }
  }catch{throw P.error('INVALID_UPLOAD');}
- if(await P.hash(operation)!==op.hash||!['rpc','table','admin'].includes(operation.type))throw P.error('INVALID_UPLOAD');
+ if(await P.hash(operation)!==op.hash||!['rpc','table','admin','reconcile_many'].includes(operation.type))throw P.error('INVALID_UPLOAD');
  delete extra.uploads[id];return operation;
 }
 module.exports={stage,assemble};

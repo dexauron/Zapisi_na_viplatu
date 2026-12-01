@@ -32,3 +32,7 @@ test('Распаковка отклоняет архив сверх лимита
  for(let i=0;i<total;i++){const r=await U.stage(actor,{uploadId,hash,index:i,total,data:bytes.subarray(i*15360,(i+1)*15360).toString('base64')},extra,base);for(const f of r.files)files.set(f.path,f.envelope);}
  await assert.rejects(U.assemble(actor,{uploadId,hash},extra,base),{code:'INVALID_UPLOAD'});assert.ok(extra.uploads[actor.id+'_'+uploadId]);
 });
+test('Массовая сверка ограничена размером и UUID до выполнения SQL',async()=>{
+ const {reconcileMany}=require('../scripts/github/reconcile-batch.cjs'),db={query:()=>{throw Error('SQL must not run');}};
+ for(const ids of [[],['wrong'],Array(5001).fill(randomUUID())])await assert.rejects(reconcileMany(db,{},ids),{code:'INVALID_ARGUMENTS'});
+});

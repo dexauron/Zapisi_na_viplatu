@@ -27,17 +27,20 @@
 
   let rows = data;
   let q = '';
-  let selectedRep = null, showAll = false;
+  let selectedRep = null, showAll = false, dateOrder = 'asc';
+  const closedDates=new Set();
   page.innerHTML = `<div class="large-title">Когда моя выплата?</div>
     <div class="subtitle">Найдите себя или накладную — увидите дату записи</div>
     ${A.searchBox('q', 'Фамилия, ИП, накладная или сумма')}
     <div class="footer-note">Например: фамилия, название поставщика, 000123 или 15 000,50</div>
     <div class="toolbar"><button type="button" class="btn plain" id="schedule-self">Найти себя</button><button type="button" class="btn plain" id="schedule-all">Весь график</button></div>
+    <label class="field"><span>Порядок дат</span><select id="schedule-date-order"><option value="asc">Сначала ранние — от первого числа</option><option value="desc">Сначала поздние — с конца</option></select></label>
     <div id="schedule-summary" role="status" aria-live="polite"></div><div id="list"></div>`;
   const $ = (id) => document.getElementById(id);
   A.bindSearch($('q'), () => { q = $('q').value; render(); });
   $('schedule-self').onclick = () => { selectedRep=null;showAll=false;q='';$('q').value='';render();$('q').focus(); };
   $('schedule-all').onclick = () => { selectedRep=null;showAll=!showAll;q='';$('q').value='';render(); };
+  $('schedule-date-order').onchange = e => { dateOrder=e.target.value==='desc'?'desc':'asc';render(); };
 
   function plural(n) { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? 'запись' : m >= 2 && m <= 4 && (h < 12 || h > 14) ? 'записи' : 'записей'; }
   function dayTitle(d) {
@@ -49,10 +52,10 @@
     return s[0].toUpperCase() + s.slice(1);
   }
 
-  // Сегодня → завтра → будущие даты → прошедшие (в конце). Внутри даты: ИП с 2+ записями — веткой.
+  // Даты идут в выбранном порядке; внутри даты записи одной компании собираются вместе.
   const coKey = (c) => String(c || '').toLowerCase().replace(/ё/g, 'е').replace(/[\s.,«»"']+/g, '');
   const row = (r, child, past) => `<button class="cell ${child ? 'child' : ''}" data-rep="${r.rep_id}"><div class="main"><div class="t"><b>${A.esc(r.rep)}</b></div>
-      <div class="t"><b>Дата выплаты: ${A.esc(cardDate(r.date))} · ${A.esc(A.fmtDate(r.date))}</b></div>
+      <div class="t"><b>Дата выплаты: ${A.esc(cardDate(r.date))}</b></div>
       <div class="s">${A.esc([child ? '' : r.company, r.invoice_no && 'Накладная № ' + r.invoice_no, r.store].filter(Boolean).join(' · ') || ' ')}</div></div>
       <div class="r"><div class="amt">${A.fmtMoney(r.amount)}</div>${A.pill(A.payView(r.status))}</div></button>`;
   function tree(items, past) {
@@ -72,7 +75,7 @@
   function render() {
     $('schedule-all').textContent=showAll?'Скрыть весь график':'Весь график';
     const candidates=selectedRep?rows.filter(r=>r.rep_id===selectedRep):rows;
-    const shown = A.rank(q, candidates, r => ({ names: [r.rep], companies: [r.company], numbers: [r.invoice_no], amounts: [r.amount], dates: [r.date, A.fmtDate(r.date)] }));
+    const shown = A.lists.sortDates(A.rank(q, candidates, r => ({ names: [r.rep], companies: [r.company], numbers: [r.invoice_no], amounts: [r.amount], dates: [r.date, A.fmtDate(r.date)] })),r=>r,dateOrder);
     const summary=$('schedule-summary');summary.innerHTML='';
     if(!q.trim()&&!selectedRep&&!showAll){$('list').innerHTML=A.emptyState('Найдите свою запись','Введите фамилию, поставщика, номер накладной или сумму. Весь график можно открыть отдельно.');return;}
     if(selectedRep){
@@ -85,32 +88,30 @@
       if(reps.size){const picker=document.createElement('div');picker.className='list';picker.innerHTML=`<div class="section-h"><span>Выберите себя · ${reps.size}</span></div>`+[...reps.values()].slice(0,30).map(r=>`<button type="button" class="cell" data-pick-rep="${A.esc(r.rep_id)}"><div class="main"><b>${A.esc(r.rep)}</b><div class="s">${A.esc(r.company||'')}</div></div><span class="chev">›</span></button>`).join('')+(reps.size>30?'<div class="footer-note">Уточните фамилию или поставщика, чтобы сократить список.</div>':'');summary.append(picker);picker.querySelectorAll('[data-pick-rep]').forEach(b=>b.onclick=()=>{selectedRep=b.dataset.pickRep;q='';$('q').value='';render();});}
     }
     if (!shown.length) { $('list').innerHTML = A.emptyState(q ? 'Никого не нашли' : 'Записей нет', q ? 'Измените запрос' : 'Новые записи появятся здесь'); return; }
-    if(A.lists&&showAll&&!q.trim()&&!selectedRep){A.lists.mount($('list'),{key:'schedule',rows:shown,query:q,group:'date',
-      meta:r=>({id:r.id,supplierId:r.rep_id,representativeId:r.rep_id,supplier:r.rep,representative:r.rep,company:r.company,date:r.date,month:r.date.slice(0,7),number:r.invoice_no||'',amount:r.amount,status:A.payView(r.status).label,debt:A.toCents(r.amount),attention:r.date<A.today()}),
-      renderRow:r=>row(r,false,r.date<A.today()),onPaint:root=>root.querySelectorAll('[data-rep]').forEach(c=>c.onclick=()=>card(c.dataset.rep))});return;}
-    let html = q.trim() ? `<div class="search-summary" role="status">Найдено: <b>${shown.length}</b></div>` : '', sep = false;
+    let html = '';
     if (q.trim()) {
       $('list').innerHTML = html + `<div class="list search-results">${shown.map(r => row(r, false, r.date < A.today())).join('')}</div>`;
       $('list').querySelectorAll('[data-rep]').forEach(c => c.addEventListener('click', () => card(c.dataset.rep)));
       return;
     }
-    for (const g of A.dayGroups(shown, (r) => r.date)) {
-      if (g.past && !sep) { html += '<div class="past-sep"><span>Прошедшие даты</span></div>'; sep = true; }
-      html += `<div class="section-h ${g.past ? 'red' : ''} ${g.today ? 'today' : ''}"><span>${A.esc(g.title)}</span><span>${g.items.length}</span></div><div class="list">${tree(g.items, g.past)}</div>`;
+    for (const [date,items] of [...A.groupBy(shown,r=>r.date)]) {
+      const g={items,title:cardDate(date),past:date<A.today(),today:date===A.today()};
+      html += `<details data-schedule-date="${A.esc(date)}" ${closedDates.has(date)?'':'open'}><summary class="section-h ${g.past ? 'red' : ''} ${g.today ? 'today' : ''}"><span>${A.esc(g.title)}</span><span>${g.items.length} · свернуть / развернуть</span></summary><div class="list">${tree(g.items, g.past)}</div></details>`;
     }
     $('list').innerHTML = html;
+    $('list').querySelectorAll('[data-schedule-date]').forEach(d=>d.addEventListener('toggle',()=>{if(d.isConnected)d.open?closedDates.delete(d.dataset.scheduleDate):closedDates.add(d.dataset.scheduleDate);}));
     $('list').querySelectorAll('[data-rep]').forEach((c) => c.addEventListener('click', () => card(c.dataset.rep)));
     $('list').querySelectorAll('.co-h').forEach((h) => h.addEventListener('click', () => { h.closest('.tgrp').classList.toggle('closed'); A.haptic(); }));
   }
 
   function cardDate(d) {
     const t = dayTitle(d);
-    return t === 'Прошедшие даты' ? A.fmtDate(d) : t === 'Сегодня' || t === 'Завтра' ? `${t}, ${A.fmtShort(d)}` : t;
+    return `${A.fmtDate(d)}${t==='Сегодня'||t==='Завтра'?' · '+t:''}`;
   }
 
   // Карточка представителя: все его записи на выплату
   function card(repId) {
-    const items = rows.filter((r) => r.rep_id === repId).sort((a,b)=>a.date.localeCompare(b.date));
+    const items = A.lists.sortDates(rows.filter((r) => r.rep_id === repId),r=>r,dateOrder);
     const r0 = items[0];
     if(!r0)return;
     A.sheet({ title: 'Записи', left: 'Закрыть', body: `

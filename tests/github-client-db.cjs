@@ -58,7 +58,7 @@ let checks=0;const ok=(value,message)=>{assert.ok(value,message);checks++;};
  async function open(page){
   const errors=[],console=new VirtualConsole();console.on('jsdomError',e=>{if(!/scrollTo|navigation|CSS stylesheet/.test(e.message))errors.push(e.message);});
   const dom=await JSDOM.fromURL(origin+'/'+page,{resources:'usable',runScripts:'dangerously',pretendToBeVisual:true,virtualConsole:console,beforeParse(w){
-   Object.defineProperty(w,'crypto',{value:require('node:crypto').webcrypto});Object.assign(w,{indexedDB,TextEncoder,TextDecoder,AbortController,AbortSignal,Response,Request,Headers,Blob,DecompressionStream});
+   Object.defineProperty(w,'crypto',{value:require('node:crypto').webcrypto});Object.assign(w,{indexedDB,TextEncoder,TextDecoder,AbortController,AbortSignal,Response,Request,Headers,Blob,DecompressionStream,CompressionStream});
    w.matchMedia=()=>({matches:false,addEventListener(){},removeEventListener(){}});w.scrollTo=()=>{};w.confirm=()=>true;
    const timeout=w.setTimeout.bind(w);w.setTimeout=(fn,ms,...args)=>timeout(fn,ms===6000?20:ms,...args);
    w.fetch=async(input,init={})=>{

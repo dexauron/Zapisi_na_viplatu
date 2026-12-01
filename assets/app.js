@@ -2725,7 +2725,7 @@
     refreshing = true;
     const y = window.scrollY;
     try {
-      if (await loadAll()) { lastLoad = Date.now(); if (st.me && !document.querySelector('.sheet')) { render(); window.scrollTo(0, y); } if (byUser) A.toast('Обновлено'); return true; }
+      if (await loadAll()) { lastLoad = Date.now(); if (!st.me || document.querySelector('.sheet') || document.activeElement?.matches('input, textarea, select')) return false; render(); window.scrollTo(0, y); if (byUser) A.toast('Обновлено'); return true; }
       return false;
     } finally { refreshing = false; }
   }

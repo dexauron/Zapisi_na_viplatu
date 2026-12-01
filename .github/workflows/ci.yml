@@ -44,6 +44,7 @@ jobs:
           node tests/ui-premium.cjs
           node tests/ui-links.cjs
           node tests/ui-live-updates.cjs
+          node tests/ui-list-workspace.cjs
       - name: Все подключённые файлы существуют, ключей в коде нет
         run: |
           for page in index.html app.html list.html; do

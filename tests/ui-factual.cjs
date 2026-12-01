@@ -4,7 +4,7 @@ const check={id:'test-check',title:'Тестовая сверка',as_of:'2026-1
 const s={rep_id:rep,name:'Вымышленный поставщик',company:'ИП Пример',phone:'',base:'-1000.00',invoice_total:'1000.00',residual_base:'0.00',residual_actual:null,required:1,unchecked:1,reviewed:0,actual_invoices:'0.00',cash:'0.00',confirmed_at:null,version:0,stale:false};
 const item={id:'test-item',rep_id:rep,source_doc_id:'source-test',invoice_no:'TEST-0123',num:'TEST-1C',doc_at:'2026-11-01T10:00:00',base_open:'1000.00',invoice_amount:'1000.00',actual:null,missing_cash:'0.00',paid_on:null,reason:null,version:0};
 (async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));let f;let exported;const writes=[];
-try{f=await fixture('http://127.0.0.1:'+server.address().port,'/app.html',390,{respond:async(url,init)=>{
+try{f=await fixture('http://127.0.0.1:'+server.address().port,'/app.html',390,{setup:w=>Object.defineProperty(w,'crypto',{value:require('node:crypto').webcrypto}),respond:async(url,init)=>{
 if(url.pathname.endsWith('/debt_check_items'))return new Response(JSON.stringify([item]),{status:200,headers:{'Content-Type':'application/json'}});
 const rpc=url.pathname.split('/rpc/')[1];const p=init.body?JSON.parse(init.body):{};let data;
 if(rpc==='get_debt_check')data=p.p_check?{check,suppliers:[s],items:p.p_rep?[item]:[]}:{checks:[check]};
@@ -16,7 +16,7 @@ if(data!==undefined)return new Response(JSON.stringify(data),{status:200,headers
 const {doc,click,until}=f;
 const set=(selector,value)=>{doc.querySelector(selector).value=value;};
 await until(()=>doc.querySelector('#tabs [data-tab=sum]'));click('#tabs [data-tab=sum]');click('[data-one=factual]');await until(()=>doc.querySelector('[data-factual-check]'));click('[data-factual-check]');await until(()=>doc.querySelector('[data-factual-rep]'));doc.querySelector('[data-factual-search]').value='TEST-0123';doc.querySelector('[data-factual-search]').dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));await until(()=>doc.querySelector('[data-search-invoice]'));click('[data-search-invoice]');await until(()=>doc.querySelector('[data-factual-item]'));
-assert.equal(doc.querySelector('[data-factual-tick]').checked,false);
+assert.equal(doc.querySelector('[data-factual-tick]').checked,false);click('[data-factual-next]');await until(()=>doc.querySelector('[data-factual-save-next]'));click('[data-factual-skip]');await until(()=>doc.querySelector('[data-factual-item]'));assert.equal(item.actual,null);assert.equal(writes.length,0,'Skipping does not review or change debt');
 click('[data-factual-confirm]');assert.equal(s.confirmed_at,null);
 click('[data-factual-item]');await until(()=>doc.querySelector('[data-factual-save]'));
 set('[data-factual-actual]','300,00');set('[data-factual-cash]','600,00');set('[data-factual-paid]','2026-11-19');set('[data-factual-reason]','600 ранее выдали наличными; 100 возврат');click('[data-factual-save]');await until(()=>writes.length===1&&doc.querySelector('[data-factual-tick]'));

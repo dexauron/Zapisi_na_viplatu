@@ -65,6 +65,9 @@
   function render() {
     const shown = A.rank(q, rows, r => ({ names: [r.rep], companies: [r.company], numbers: [r.invoice_no], amounts: [r.amount], dates: [r.date, A.fmtDate(r.date)] }));
     if (!shown.length) { $('list').innerHTML = A.emptyState(q ? 'Никого не нашли' : 'Записей нет', q ? 'Измените запрос' : 'Новые записи появятся здесь'); return; }
+    if(A.lists){A.lists.mount($('list'),{key:'schedule',rows:shown,query:q,group:'date',
+      meta:r=>({id:r.id,supplierId:r.rep_id,representativeId:r.rep_id,supplier:r.rep,representative:r.rep,company:r.company,date:r.date,month:r.date.slice(0,7),number:r.invoice_no||'',amount:r.amount,status:A.payView(r.status).label,debt:A.toCents(r.amount),attention:r.date<A.today()}),
+      renderRow:r=>row(r,false,r.date<A.today()),onPaint:root=>root.querySelectorAll('[data-rep]').forEach(c=>c.onclick=()=>card(c.dataset.rep))});return;}
     let html = q.trim() ? `<div class="search-summary" role="status">Найдено: <b>${shown.length}</b></div>` : '', sep = false;
     if (q.trim()) {
       $('list').innerHTML = html + `<div class="list search-results">${shown.map(r => row(r, false, r.date < A.today())).join('')}</div>`;
@@ -100,7 +103,7 @@
   }
 
   render();
-  const updates=A.watchUpdates({client:A.sb,scope:()=>A.sb.session?A.sb.session.info()?.actor:token,
+  const updates=A.watchUpdates({client:A.sb,scope:()=>A.sb.session?(A.sb.session.info()?.actor||A.sb.session.current?.profile?.id):token,
     blocked:()=>!!document.querySelector('.sheet')||!!document.activeElement?.matches('input, textarea, select'),
     read:async()=>{const r=await A.sb.rpc('get_payout_schedule',{p_token:token});if(r.error)throw r.error;if(!r.data)throw Error('Нет доступа');return r.data;},
     apply:next=>{const y=window.scrollY;rows=next;page.querySelector('.subtitle').textContent=rows.length?`${rows.length} ${plural(rows.length)} · ${A.fmtMoney(A.sum(rows))}`:'';render();window.scrollTo(0,y);}});

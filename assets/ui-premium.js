@@ -3,7 +3,7 @@
   'use strict';
   const A = window.App, E = A.esc;
   const actor = () => {
-    const current = A.sb.session?.info?.();
+    const current = (A.uiClient||A.sb).session?.info?.();
     if (current) return current.user?.id || current.actor;
     if (window.APP_CONFIG.STORAGE_MODE === 'github') return null;
     try { return JSON.parse(localStorage.getItem(A.sb.auth.storageKey))?.user?.id || null; } catch { return null; }

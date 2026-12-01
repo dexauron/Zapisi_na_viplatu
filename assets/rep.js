@@ -11,6 +11,7 @@
   const REP_DOMAIN = 'rep.zapisi.app', STAFF_DOMAIN = 'staff.zapisi.app';
   // По ссылке — анонимно, как раньше; по логину — своя сессия (общая с приложением сотрудников на этом устройстве)
   const rb = token ? A.sb : A.repClient();
+  A.uiClient=rb;
   let data, error;
   if (token) {
     ({ data, error } = await A.sb.rpc('get_rep_data', { p_token: token }));
@@ -204,6 +205,13 @@
     }
     $('list').innerHTML = html;
     $('list').querySelectorAll('.cell').forEach((c) => c.addEventListener('click', () => detail(c.dataset.id)));
+    if(A.lists){
+      const html=new Map([...$('list').querySelectorAll('.cell[data-id]')].map(el=>[el.dataset.id,el.outerHTML]));
+      $('list').innerHTML=actBtn+'<div data-rep-list></div>';
+      A.lists.mount($('list').querySelector('[data-rep-list]'),{key:'rep.'+st.tab,rows,query:st.q,group:'month',
+        meta:r=>({id:r.id,supplierId:data.rep.id,representativeId:data.rep.id,supplier:data.rep.full_name,representative:data.rep.full_name,company:data.rep.company,date:r.date,month:r.date.slice(0,7),number:r.invoice_no||r.order_no||r.in_no||r.num||'',amount:r.amount,status:r.view?.label||A.payView(r.status).label,attention:st.tab==='orders'?r.status==='ordered'&&r.expected<A.today():st.tab==='docs'?r.kind==='in'&&Number(r.open)>0:r.status!=='paid',...(st.tab==='payouts'?{debt:r.status==='paid'?0:A.toCents(r.amount),paid:r.status==='paid'?A.toCents(r.amount):0}:st.tab==='docs'&&r.kind==='in'?{debt:A.toCents(r.open)}:{})}),
+        renderRow:r=>html.get(r.id),onPaint:root=>root.querySelectorAll('.cell[data-id]').forEach(c=>c.onclick=()=>detail(c.dataset.id))});
+    }
     $('act')?.addEventListener('click', openAct);
   }
   const cell = (id, t, s, amount, view, cls = '', icon = '') => `<button class="cell ${cls}" data-id="${id}">${icon}
@@ -260,7 +268,7 @@
     const r=token?await rb.rpc('get_rep_data',{p_token:token}):await rb.rpc('my_rep_data');
     if(r.error)throw r.error;if(!r.data)throw Error('Нет доступа');return r.data;
   }
-  const updates=A.watchUpdates({client:rb,scope:()=>rb.session?rb.session.info()?.actor:(token||'rep-session'),blocked,read:loadFresh,apply:next=>{
+  const updates=A.watchUpdates({client:rb,scope:()=>rb.session?(rb.session.info()?.actor||rb.session.current?.profile?.id):(token||'rep-session'),blocked,read:loadFresh,apply:next=>{
     const y=window.scrollY;data=next;
     orders=(data.orders||[]).map(o=>({...o,view:A.orderView(o)}));payouts=data.payouts||[];
     docs=(data.docs||[]).map(d=>({...d,date:d.at.slice(0,10),view:d.kind==='in'?(Number(d.open)>0?{label:'Не оплачено',c:'orange'}:{label:'Оплачено',c:'green'}):d.kind==='pay'?{label:'Оплата',c:'green'}:d.kind==='ret'?{label:'Возврат',c:'orange'}:{label:'Прочее',c:'gray'}}));

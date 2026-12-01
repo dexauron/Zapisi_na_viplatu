@@ -1,6 +1,10 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),{groupRows,totals}=require('../assets/list-workspace.js');
 const {sortDates}=require('../assets/list-workspace.js');
+test('Группы ИП объединяют записи компании, пустой ИП не смешивает поставщиков',()=>{
+ const rows=[{id:'a',supplierId:'1',company:'ИП Пример'},{id:'b',supplierId:'2',company:' ип   пример '},{id:'c',supplierId:'3',company:''},{id:'d',supplierId:'4',company:null},{id:'e',supplierId:'3',company:''},{id:'f',supplierId:'1',company:'ООО Пример'}];
+ const groups=groupRows(rows,r=>r,'company');assert.equal(groups.length,4);assert.deepEqual(groups.map(g=>g.rows.length),[2,2,1,1]);
+});
 test('Порядок дат учитывает месяц и год, пустые даты всегда в конце',()=>{
  const rows=[{date:'2027-01-01'},{date:null},{date:'2026-12-31'},{date:'2026-02-01'},{date:'2026-01-31'}],original=JSON.stringify(rows);
  assert.deepEqual(sortDates(rows,r=>r).map(r=>r.date),['2026-01-31','2026-02-01','2026-12-31','2027-01-01',null]);

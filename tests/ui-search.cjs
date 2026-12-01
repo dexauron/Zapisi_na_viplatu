@@ -99,6 +99,7 @@ const invoice = { id: '55555555-5555-4555-8555-555555555555', rep_id: rep, in_no
     ok(!s.doc.querySelector('#list').textContent.includes('Иванов Пётр'), 'Посторонний представитель не мешает выбранному списку');
     s.doc.querySelector('#schedule-all').click();
     ok(s.doc.querySelectorAll('#list [data-rep]').length===3, 'Весь график можно открыть явно');
+    ok(s.doc.querySelectorAll('#list [data-schedule-company]').length===2,'Главная группировка общей ссылки — ИП/компания');
     ok(s.doc.querySelector('#list [data-rep]').textContent.includes('01.01.2012'),'По умолчанию ранние даты сверху, формат ДД.ММ.ГГГГ');
     const dateOrder=s.doc.querySelector('#schedule-date-order');dateOrder.value='desc';dateOrder.dispatchEvent(new s.dom.window.Event('change',{bubbles:true}));
     ok(s.doc.querySelector('#list [data-rep]').textContent.includes('20.11.2026'),'Можно показать поздние даты первыми');

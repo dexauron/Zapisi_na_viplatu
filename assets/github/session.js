@@ -95,12 +95,15 @@ class Session{
   }catch(e){if(c===this.current)this.signOut();throw e;}
  }
  async refresh(){return this.readWork(async c=>clone((await this.refreshCurrent(c)).bootstrap));}
- async snapshot(names=[],{raw=false}={}){
+ async snapshot(names=[],{raw=false,availableOnly=false}={}){
   if(!Array.isArray(names)||names.length>20||new Set(names).size!==names.length||names.some(n=>typeof n!=='string'||!/^[a-z_][a-z0-9_]{0,62}$/.test(n)))throw P.error('INVALID_TABLES');
   return this.readWork(async c=>{
    const view=await this.refreshCurrent(c);
    try{
-    const entries=await Promise.all(names.map(async name=>[name,await c.reader.table(name,{raw})]));
+    // Состав разрешённых таблиц проверяется внутри той же очереди, что и refresh.
+    // Выбор до входа в очередь мог увидеть reader.current=null при другом refresh.
+    const selected=availableOnly?names.filter(name=>Object.hasOwn(c.reader.current.view.tables,name)):names;
+    const entries=await Promise.all(selected.map(async name=>[name,await c.reader.table(name,{raw})]));
     return {head:view.head,revision:view.revision,identity:clone(c.identity),bootstrap:clone(view.bootstrap),tables:Object.fromEntries(entries)};
    }catch(e){if(c===this.current)this.signOut();throw e;}
   });

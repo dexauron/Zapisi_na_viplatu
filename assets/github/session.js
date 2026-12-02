@@ -9,6 +9,10 @@ const A=node?require('./access.js'):root.SverkaGitAccess;
 const Reader=(node?require('./reader.js'):root.SverkaGitReader).Reader;
 const clone=x=>JSON.parse(JSON.stringify(x));
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+function isTemporaryReadError(error){
+ return ['AbortError','TimeoutError','NetworkError'].includes(error?.name)||/^GITHUB_(401|403|408|429|5\d\d)$/.test(error?.code||'')||
+  !error?.code&&/Failed to fetch|Load failed|network|fetch failed|aborted|timed?\s?out/i.test(error?.message||'');
+}
 function identity(view){
  // Совместимость прежних наборов сотрудников. ID ключа не используется как user.id.
  const value=view.identity??(view.bootstrap?.me?{kind:'staff',user:{id:view.bootstrap.me.user_id}}:null);
@@ -25,13 +29,14 @@ async function loginPath(store,login){
 }
 class Session{
  constructor({store,head,read,now=()=>Date.now(),lifetimeMs=15*60*1000}){
-  if(!/^[a-zA-Z0-9_-]{1,80}$/.test(store||'')||typeof head!=='function'||typeof read!=='function'||!Number.isSafeInteger(lifetimeMs)||lifetimeMs<60000||lifetimeMs>30*60*1000)throw P.error('INVALID_SESSION_CONFIG');
+  if(!/^[a-zA-Z0-9_-]{1,80}$/.test(store||'')||typeof head!=='function'||typeof read!=='function'||lifetimeMs!==null&&(!Number.isSafeInteger(lifetimeMs)||lifetimeMs<60000||lifetimeMs>30*60*1000))throw P.error('INVALID_SESSION_CONFIG');
   this.store=store;this.head=head;this.read=read;this.now=now;this.lifetimeMs=lifetimeMs;
   this.current=null;this.generation=0;this.listeners=new Set();
  }
  onChange(listener){if(typeof listener!=='function')throw P.error('INVALID_SESSION_CONFIG');this.listeners.add(listener);return ()=>this.listeners.delete(listener);}
  emit(event){for(const listener of this.listeners){try{listener(event,this.info());}catch{}}}
- info(){const c=this.current;if(!c||this.now()>=c.expiresAt)return null;return {user:clone(c.identity.user),actor:c.profile.id,expiresAt:c.expiresAt,epoch:c.profile.epoch};}
+ deadline(){return this.lifetimeMs===null?null:this.now()+this.lifetimeMs;}
+ info(){const c=this.current;if(!c||c.expiresAt!==null&&this.now()>=c.expiresAt)return null;return {user:clone(c.identity.user),actor:c.profile.id,expiresAt:c.expiresAt,epoch:c.profile.epoch};}
  signOut(){const old=this.current;this.generation++;this.current=null;old?.reader.close();if(old)this.emit('SIGNED_OUT');}
  async signIn(login,password){
   this.signOut();const generation=this.generation;let reader;
@@ -47,7 +52,7 @@ class Session{
    const view=await reader.refresh();reader.head=this.head;
    if(generation!==this.generation)throw P.error('SESSION_CHANGED');
    if(!view.bootstrap)throw P.error('ACCESS_DENIED');
-   this.current={profile,reader,identity:identity(view),bootstrap:view.bootstrap,expiresAt:this.now()+this.lifetimeMs,work:Promise.resolve()};
+   this.current={profile,reader,identity:identity(view),bootstrap:view.bootstrap,expiresAt:this.deadline(),work:Promise.resolve()};
    this.emit('SIGNED_IN');if(generation!==this.generation)throw P.error('SESSION_CHANGED');
    return {...this.info(),bootstrap:clone(view.bootstrap)};
   }catch(e){reader?.close();throw e;}
@@ -60,7 +65,7 @@ class Session{
    const view=await reader.refresh();reader.head=this.head;
    if(generation!==this.generation)throw P.error('SESSION_CHANGED');
    if(!view.bootstrap)throw P.error('ACCESS_DENIED');
-   this.current={profile,reader,identity:identity(view),bootstrap:view.bootstrap,expiresAt:this.now()+this.lifetimeMs,work:Promise.resolve()};
+   this.current={profile,reader,identity:identity(view),bootstrap:view.bootstrap,expiresAt:this.deadline(),work:Promise.resolve()};
    this.emit('SIGNED_IN');return {...this.info(),bootstrap:clone(view.bootstrap)};
   }catch(e){reader.close();throw e;}
  }
@@ -74,7 +79,7 @@ class Session{
  }
  require(){
   if(!this.current)throw P.error('SESSION_REQUIRED');
-  if(this.now()>=this.current.expiresAt){this.signOut();throw P.error('SESSION_EXPIRED');}
+  if(this.current.expiresAt!==null&&this.now()>=this.current.expiresAt){this.signOut();throw P.error('SESSION_EXPIRED');}
   return this.current;
  }
  // Чтение одного набора завершается до следующего refresh. Очередь принадлежит
@@ -91,8 +96,13 @@ class Session{
    if(c!==this.current)throw P.error('SESSION_CHANGED');this.require();
    const nextIdentity=identity(view);
    if(nextIdentity.user?.id!==c.identity.user?.id||nextIdentity.kind!==c.identity.kind)throw P.error('SESSION_IDENTITY_CHANGED');
-   c.identity=nextIdentity;c.bootstrap=view.bootstrap;c.expiresAt=this.now()+this.lifetimeMs;return view;
-  }catch(e){if(c===this.current)this.signOut();throw e;}
+   c.identity=nextIdentity;c.bootstrap=view.bootstrap;c.expiresAt=this.deadline();return view;
+  }catch(e){this.readFailed(c,e);throw e;}
+ }
+ readFailed(c,error){
+  if(c!==this.current)return;
+  // Сеть не отзывает учётку. Данные снова доступны только после свежей проверки.
+  if(isTemporaryReadError(error))c.reader.close();else this.signOut();
  }
  async refresh(){return this.readWork(async c=>clone((await this.refreshCurrent(c)).bootstrap));}
  async snapshot(names=[],{raw=false,availableOnly=false}={}){
@@ -105,12 +115,12 @@ class Session{
     const selected=availableOnly?names.filter(name=>Object.hasOwn(c.reader.current.view.tables,name)):names;
     const entries=await Promise.all(selected.map(async name=>[name,await c.reader.table(name,{raw})]));
     return {head:view.head,revision:view.revision,identity:clone(c.identity),bootstrap:clone(view.bootstrap),tables:Object.fromEntries(entries)};
-   }catch(e){if(c===this.current)this.signOut();throw e;}
+   }catch(e){this.readFailed(c,e);throw e;}
   });
  }
  async table(name){return (await this.snapshot([name])).tables[name];}
 
 }
-const api={Session,loginPath};
+const api={Session,loginPath,isTemporaryReadError};
 if(node)module.exports=api;else root.SverkaGitSession=api;
 })(typeof window==='object'?window:globalThis);

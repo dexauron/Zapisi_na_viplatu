@@ -54,3 +54,10 @@ test('Фоновая запись возвращает только принят
 test('Непринятый запрос не возвращается как отправленный',async()=>{
  const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'fixture'}};c.provider={dispatch:async()=>{throw P.error('QUEUE_SEND_UNKNOWN');}};const request={parts:[],done:0,final:'same-uuid'};try{await c.finishRequest('key','fingerprint',request,current,async()=>{},{background:true});return false;}catch(e){return e.code==='QUEUE_SEND_UNKNOWN'&&request.final==='same-uuid'&&!request.status;}})()`),true);
 });
+
+test('Старый сохранённый вход восстанавливается и после прежнего срока 14 дней',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{saved();const s=JSON.parse(localStorage.getItem('fixture'));s.expiresAt=1;localStorage.setItem('fixture',JSON.stringify(s));c.storage.openSession=async()=>({id:'old-profile'});const r=await c.getSession();return !r.error&&r.data.session?.user.id==='fixture-user';})()`),true);
+});
+test('Сохранённый вход не получает новый срок автоматического выхода',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'fixture-profile'}};c.storage.sealSession=async()=>({actor:'fixture-profile',data:'encrypted-fixture'});await SverkaGitClient.Client.prototype.persist.call(c);const s=JSON.parse(localStorage.getItem('fixture'));return s.expiresAt===null&&s.sealed.data==='encrypted-fixture';})()`),true);
+});

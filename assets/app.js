@@ -114,11 +114,13 @@
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
   }
   async function boot() {
+    $('boot-error').hidden = true;
     $('boot').classList.remove('hidden');
     const remembered = storedAccount();
     useAccount(remembered);
     if (!navigator.onLine) {
       if (cacheLoad()) { applyQueue(); showApp(); return; }
+      if (remembered) return showRememberedConnectionError();
       return showLogin('Нет сети. Подключитесь к интернету, чтобы войти.');
     }
 
@@ -129,8 +131,10 @@
       sessionError = result.error;
     } catch (error) { sessionError = error; }
     if (!session) {
-      if (sessionError && remembered === storedAccount() && isNetErr(sessionError) && cacheLoad()) {
-        applyQueue(); showApp(); return;
+      if (sessionError && remembered && remembered === storedAccount() && isNetErr(sessionError)) {
+        useAccount(remembered);
+        if (cacheLoad()) { applyQueue(); showApp(); return; }
+        return showRememberedConnectionError();
       }
       useAccount(null);
       return showLogin(sessionError ? signInError(sessionError) : '');
@@ -168,6 +172,14 @@
     setLoginError(message);
     $('login').classList.remove('hidden');
   }
+  function showRememberedConnectionError() {
+    $('boot').classList.add('hidden');
+    $('login').classList.add('hidden');
+    const box = $('boot-error');
+    box.querySelector('h1').textContent = 'Вход сохранён';
+    box.querySelector('p').textContent = 'Не удалось восстановить связь. Подключитесь к интернету и повторите загрузку.';
+    box.hidden = false;
+  }
 
   // Все данные одним запросом (RPC app_bootstrap). true — данные есть (с сервера или из кэша)
   async function loadAll() {
@@ -184,7 +196,10 @@
     finally { clearTimeout(timer); }
     if (owner !== accountId) return false;
     if (r.error) {
-      if (isNetErr(r.error) && cacheLoad()) { applyQueue(); offlineBar(); return true; }
+      if (isNetErr(r.error)) {
+        if (cacheLoad()) { applyQueue(); offlineBar(); return true; }
+        if (!st.me) { showRememberedConnectionError(); return false; }
+      }
       if (r.status === 401 || ['PGRST301', 'PGRST302', 'PGRST303'].includes(r.error.code)) { await signOutClean('Сессия истекла — войдите снова'); return false; }
       if (!st.me) {
         const details = notFound(r.error, r.status) ? ' (HTTP 404)' : '';
@@ -1367,7 +1382,7 @@
   const QKEY = 'sverka-queue', CKEY = window.APP_CONFIG.GITHUB_PREVIEW?'sverka-cache-preview:'+window.APP_CONFIG.GITHUB_STORE:'sverka-cache';
   // crypto.randomUUID нет в старых iOS/Android — запасной вариант на getRandomValues
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
-  const isNetErr = (e) => !navigator.onLine || e?.status === 0 || e?.name === 'AbortError' ||
+  const isNetErr = (e) => !navigator.onLine || e?.retryable === true || e?.status === 0 || e?.name === 'AbortError' ||
     /Failed to fetch|NetworkError|Load failed|network|fetch|AbortError|aborted/i.test(e?.message || String(e || ''));
   let accountId = null, queue = [], queueBlocked = false, queueWork = Promise.resolve();
   const queueKey = (owner) => `${QKEY}:${sb.auth.storageKey}:${owner}`;
@@ -1578,7 +1593,7 @@
     bar.onclick = reviews && isAdmin() ? payoutQueueReview : null;
     bar.classList.toggle('show', !!(st.me && (off || n || reviews || st.cacheStale)));
   }
-  window.addEventListener('online', async () => { offlineBar(); await refresh(true); offlineBar(); });
+  window.addEventListener('online', async () => { offlineBar(); if (!st.me && storedAccount()) { await boot(); return; } await refresh(true); offlineBar(); });
   window.addEventListener('offline', offlineBar);
 
   // Выдача денег подтверждается только онлайн: неопределённый результат нельзя ставить в очередь.

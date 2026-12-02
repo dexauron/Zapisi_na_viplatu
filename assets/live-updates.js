@@ -4,14 +4,14 @@
 class Watcher{
  constructor({client,scope,read,apply,blocked=()=>false,notice=()=>{},now=()=>Date.now()}){
   Object.assign(this,{client,scope,read,apply,blocked,notice,now});
-  this.head=client?.transport?.latest?.sha||null;this.next=0;this.busy=false;this.pending=false;this.stopped=false;
+  this.head=client?.transport?.latest?.sha||null;this.next=0;this.retryAt=0;this.busy=false;this.pending=false;this.stopped=false;
  }
  async tick(force=false){
   if(this.stopped||this.busy)return false;
   const owner=this.scope();if(!owner)return false;
   this.busy=true;
   try{
-   if(!force&&!this.pending&&this.now()<this.next)return false;
+   if(!force&&(this.now()<this.retryAt||!this.pending&&this.now()<this.next))return false;
    const interval=this.client?.transport?(this.client.transport.token?20000:90000):60000;
    this.next=this.now()+interval;
    const head=this.client?.transport?await this.client.transport.head():String(this.now());
@@ -22,10 +22,10 @@ class Watcher{
    const data=await this.read();
    if(this.stopped||owner!==this.scope())return false;
    if(this.blocked()){this.notice('Есть новые данные · обновим после завершения ввода');return false;}
-   if(await this.apply(data)===false)return false;
+   if(await this.apply(data)===false){this.retryAt=this.next;this.notice('Обновление отложено · повторим автоматически');return false;}
    if(this.stopped||owner!==this.scope())return false;
-   this.head=head;this.pending=false;this.notice('');return true;
-  }catch{this.next=this.now()+60000;this.pending=false;this.notice('Не удалось обновить данные · повторим автоматически');return false;}
+   this.head=head;this.pending=false;this.retryAt=0;this.notice('');return true;
+  }catch{this.next=this.now()+60000;this.retryAt=this.next;this.pending=true;this.notice('Не удалось обновить данные · повторим автоматически');return false;}
   finally{this.busy=false;}
  }
  stop(){this.stopped=true;this.notice('');}

@@ -2754,10 +2754,10 @@
   // ---------- автообновление: данные меняют несколько сотрудников с разных устройств ----------
   let lastLoad = 0, refreshing = false;
   async function refresh(force = false, byUser = false, quiet = false) {
-    if (!st.me || refreshing || document.hidden) return;
-    if (!force && Date.now() - lastLoad < 15000) return;
-    if (document.querySelector('.sheet')) return;                       // открыта форма — не мешаем
-    if (!byUser && document.activeElement?.matches('input, textarea, select')) return; // идёт ввод
+    if (!st.me || refreshing || document.hidden) return false;
+    if (!force && Date.now() - lastLoad < 15000) return false;
+    if (document.querySelector('.sheet')) return false;                       // открыта форма — не мешаем
+    if (!byUser && document.activeElement?.matches('input, textarea, select')) return false; // идёт ввод
     refreshing = true;
     const y = window.scrollY;
     try {

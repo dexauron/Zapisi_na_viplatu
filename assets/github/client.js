@@ -175,8 +175,8 @@ class Client{
    if(operation.maybeSingle){if(rows.length>1)throw P.error('PGRST116');return rows[0]||null;}
    return rows;
   }
-  const available=Object.keys(c.reader.current?.view.tables||{}),names=[...new Set(['staff',...(deps[operation.name]||[])])].filter(n=>available.includes(n));
-  const snapshot=await this.session.snapshot(names,{raw:true});
+  const names=[...new Set(['staff',...(deps[operation.name]||[])])];
+  const snapshot=await this.session.snapshot(names,{raw:true,availableOnly:true});
   if(!this.worker){
    const url=new URL('assets/github/read-worker.mjs',document.baseURI);url.searchParams.set('v',this.config.CODE_VERSION||'local');
    this.worker=new Worker(url,{type:'module'});

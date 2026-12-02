@@ -1781,11 +1781,11 @@
     $('body').addEventListener('click', oneClick);
     render.body = drawOneList;
     drawOneList.qs = !!(st.q.sum || '').trim(); drawOneTop(); drawOneList();
-    if (!navigator.onLine) { if (!st.one.rows) $('one-list').innerHTML = A.emptyState('Нет сети', 'Документы 1С считаются на сервере'); return; }
+    if (!navigator.onLine) { if (!st.one.rows) $('one-list').innerHTML = A.emptyState('Нет сети', 'Подключитесь к интернету и повторите загрузку') + '<button type="button" class="btn plain" data-one="retry">Повторить загрузку</button>'; return; }
     const my = ++st.one.seq;
     Promise.all([sb.rpc('summary_stats'), sb.rpc('open_invoices')]).then(([a, b]) => {
       if (my !== st.one.seq || st.tab !== 'sum' || !$('one-list')) return;
-      if (a.error || b.error) { $('one-list').innerHTML = A.emptyState('Не удалось загрузить', humanError(a.error || b.error)); return; }
+      if (a.error || b.error) { $('one-list').innerHTML = A.emptyState('Не удалось загрузить данные 1С', humanError(a.error || b.error)) + '<button type="button" class="btn plain" data-one="retry">Повторить загрузку</button>'; return; }
       st.one.stats = a.data; st.one.rows = b.data || []; drawOneTop(); drawOneList();
     });
   }
@@ -1906,6 +1906,7 @@
     const v = e.target.closest('[data-v]'); if (v) { st.one.view = v.dataset.v; st.one.limit = 150; A.haptic(); drawOneList(); return; }
     if (e.target.closest('[data-more]')) { st.one.limit += 300; drawOneList(); return; }
     const a = e.target.closest('[data-one]')?.dataset.one;
+    if (a === 'retry') return renderSummary();
     if (a === 'import') return import1C();
     if (a === 'factual') return window.FactualDebt.open({ A, sb, owner: () => isAdmin() ? st.me.user_id : null, history: (id) => repDetail(id, 'docs') });
     if (a === 'registers') return showRegisterReports();

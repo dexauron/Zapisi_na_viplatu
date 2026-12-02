@@ -119,7 +119,7 @@
     const remembered = storedAccount();
     useAccount(remembered);
     if (!navigator.onLine) {
-      if (cacheLoad()) { applyQueue(); showApp(); return; }
+      if (cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); return; }
       if (remembered) return showRememberedConnectionError();
       return showLogin('Нет сети. Подключитесь к интернету, чтобы войти.');
     }
@@ -133,7 +133,7 @@
     if (!session) {
       if (sessionError && remembered && remembered === storedAccount() && isNetErr(sessionError)) {
         useAccount(remembered);
-        if (cacheLoad()) { applyQueue(); showApp(); return; }
+        if (cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); return; }
         return showRememberedConnectionError();
       }
       useAccount(null);
@@ -185,7 +185,7 @@
   async function loadAll() {
     const owner = accountId;
     if (!owner) return false;
-    if (!navigator.onLine && cacheLoad()) { applyQueue(); offlineBar(); return true; }
+    if (!navigator.onLine && cacheLoad()) { st.cacheStale = true; applyQueue(); offlineBar(); return true; }
     if (st.me && navigator.onLine) await flush();
     if (owner !== accountId) return false;
     const controller = new AbortController();
@@ -197,7 +197,7 @@
     if (owner !== accountId) return false;
     if (r.error) {
       if (isNetErr(r.error)) {
-        if (cacheLoad()) { applyQueue(); offlineBar(); return true; }
+        if (cacheLoad()) { st.cacheStale = true; applyQueue(); offlineBar(); return true; }
         if (!st.me) { showRememberedConnectionError(); return false; }
       }
       if (r.status === 401 || ['PGRST301', 'PGRST302', 'PGRST303'].includes(r.error.code)) { await signOutClean('Сессия истекла — войдите снова'); return false; }
@@ -1590,7 +1590,7 @@
     const reviews = payoutReviews().length;
     bar.textContent = off ? (n ? `Нет сети · не отправлено: ${n}. Отправится само` : 'Нет сети · показаны сохранённые данные')
       : n ? (queueBlocked ? `Не удалось отправить изменений: ${n}` : `Ожидают отправки: ${n}`) : reviews ? `Проверить прежние отметки выдачи: ${reviews}` : st.cacheStale ? 'Показаны сохранённые данные · обновите перед сверкой' : '';
-    bar.onclick = reviews && isAdmin() ? payoutQueueReview : null;
+    bar.onclick = reviews && isAdmin() ? payoutQueueReview : st.cacheStale ? () => updates.tick(true) : null;
     bar.classList.toggle('show', !!(st.me && (off || n || reviews || st.cacheStale)));
   }
   window.addEventListener('online', async () => { offlineBar(); if (!st.me && storedAccount()) { await boot(); return; } await refresh(true); offlineBar(); });
@@ -2761,11 +2761,11 @@
     refreshing = true;
     const y = window.scrollY;
     try {
-      if (await loadAll()) { lastLoad = Date.now(); if (!st.me || document.querySelector('.sheet') || document.activeElement?.matches('input, textarea, select')) return false; render(); window.scrollTo(0, y); if (byUser) A.toast('Обновлено'); return true; }
+      if (await loadAll()) { if (st.cacheStale) { if (byUser) A.toast('Данные пока не обновлены. Повторите после восстановления связи', true); return false; } lastLoad = Date.now(); if (!st.me || document.querySelector('.sheet') || document.activeElement?.matches('input, textarea, select')) return false; render(); window.scrollTo(0, y); if (byUser) A.toast('Обновлено'); return true; }
       return false;
     } finally { refreshing = false; }
   }
-  A.watchUpdates({client:sb,scope:()=>accountId,
+  const updates = A.watchUpdates({client:sb,scope:()=>accountId,
     blocked:()=>!st.me||refreshing||!!document.querySelector('.sheet')||!!document.activeElement?.matches('input, textarea, select')||queue.length>0||sb.activeWork?.size>0,
     read:async()=>null,apply:()=>refresh(true,false,true)});
 

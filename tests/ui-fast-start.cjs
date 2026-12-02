@@ -15,5 +15,17 @@ try{for(const own of [true,false]){
  resolveBootstrap(json(data));await f.until(()=>!f.doc.querySelector('#nav').classList.contains('hidden')&&f.doc.querySelector('#page').textContent.includes('Свежий профиль'));
  assert.ok(!f.doc.querySelector('#offline').textContent.includes('Показаны сохранённые'));assert.equal(f.errors.length,0,f.errors.join('; '));f.dom.window.close();
  }
- console.log('ok: own cache renders before delayed bootstrap, then refreshes; another account cache rejected');
+ let failing=true,calls=0;
+ const retry=await fixture('http://127.0.0.1:'+server.address().port,'/app.html',390,{cache:state(adm,'Сохранённый профиль'),respond:async url=>{
+ if(url.pathname.endsWith('/rpc/app_bootstrap')){calls++;if(failing)throw TypeError('Failed to fetch');const fresh=state(adm,'Обновлённый профиль');fresh.rep_users=[];return json(fresh);}
+ }});windows.push(retry.dom.window);
+ await retry.until(()=>calls>0&&!retry.doc.querySelector('#nav').classList.contains('hidden'));
+ await new Promise(r=>setTimeout(r,50));
+ const notices=[];retry.dom.window.App.toast=m=>notices.push(m);
+ retry.doc.querySelector('#offline').click();await retry.until(()=>calls>=2);await new Promise(r=>setTimeout(r,50));
+ assert.ok(!notices.includes('Обновлено'),'Кэш после ошибки не означает успешное обновление');
+ failing=false;retry.doc.querySelector('#offline').click();
+ await retry.until(()=>retry.doc.querySelector('#page').textContent.includes('Обновлённый профиль'));
+ assert.ok(!retry.doc.querySelector('#offline').classList.contains('show'));assert.equal(retry.errors.length,0);retry.dom.window.close();
+ console.log('ok: own cache, archive isolation, failed refresh is not success, retry from stale-data banner');
 }finally{for(const w of windows)w.close();server.close();}})().catch(e=>{console.error(e);process.exitCode=1});

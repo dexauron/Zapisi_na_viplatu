@@ -19,7 +19,8 @@ async function uploadBytes(operation,{compress=true}={}){
 function human(error){
  const code=error?.code||'';
  const labels={FILE_TYPE_NOT_ALLOWED:'Поддерживаются PDF, фото, Excel, TXT и CSV. Проверьте формат файла',INVALID_FILE:'Не удалось прочитать файл',FILE_LIMIT:'В одной карточке можно хранить до 20 файлов',FILE_STORAGE_LIMIT:'Достигнут общий объём вложений 50 МБ. Обратитесь к администратору',WORKSPACE_LIMIT:'Достигнут объём обсуждений. Обратитесь к администратору',INVALID_COMMENT:'Комментарий: от 1 до 4000 символов',PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
- return {...error,code,message:labels[code]||error?.message||code||'Не удалось выполнить действие'};
+ const retryable=root.SverkaGitSession?.isTemporaryReadError?.(error)===true;
+ return {...error,code,...(retryable?{retryable:true}:{}),message:labels[code]||(retryable?'Нет связи с хранилищем. Повторите после восстановления подключения':error?.message)||code||'Не удалось выполнить действие'};
 }
 class Query{
  constructor(client,operation){this.client=client;this.operation=operation;this.promise=null;this.owner=client.session.info()?.user?.id||null;}
@@ -51,7 +52,7 @@ class Client{
   this.config=config;this.store=config.GITHUB_STORE;this.anon=anon;
   this.storage=new root.SverkaGitStorage.Storage(this.store);
   this.transport=new root.SverkaGitTransport.Transport({repo:config.GITHUB_REPO,store:this.store,cache:this.storage});
-  this.session=new root.SverkaGitSession.Session({store:this.store,head:()=>this.transport.head(),read:(p,h)=>this.transport.read(p,h)});
+  this.session=new root.SverkaGitSession.Session({store:this.store,head:()=>this.transport.head(),read:(p,h)=>this.transport.read(p,h),lifetimeMs:null});
   this.provider=new root.SverkaGitProvider.Provider({session:this.session,createQueue:profile=>new root.SverkaGitQueue.Queue({store:this.store,profile,brokerPublicKey:this.brokerPublicKey,storage:localStorage,send:e=>this.transport.send(e),readReceipt:async audience=>this.transport.read('data/v1/receipts/'+audience+'.enc',await this.transport.head(),{optional:true})})});
   this.waits=new Map();this.activeWork=new Map();this.completed=new Map();this.pendingRequests=new Map();this.generation=0;this.resuming=null;this.checking=false;
   const oldRef=String(config.SUPABASE_URL||'').replace(/^https:\/\//,'').split('.')[0];
@@ -89,7 +90,7 @@ class Client{
   const info=this.session.info(),c=this.session.require();
   const sealed=await this.storage.sealSession(c.profile);
   this.checkAuth(generation,c);
-  const record={format:'sverka.github.session.v1',user:info.user,sealed,expiresAt:Date.now()+14*86400000};
+  const record={format:'sverka.github.session.v1',user:info.user,sealed,expiresAt:null};
   const old=localStorage.getItem(this.storageKey);
   if(old){try{if(JSON.parse(old).format!==record.format&&!localStorage.getItem(this.storageKey+':supabase-before-github'))localStorage.setItem(this.storageKey+':supabase-before-github',old);}catch{}}
   localStorage.setItem(this.storageKey,JSON.stringify(record));
@@ -112,7 +113,7 @@ class Client{
     const text=localStorage.getItem(this.storageKey)||(this.config.GITHUB_PREVIEW&&this.legacyStorageKey?localStorage.getItem(this.legacyStorageKey):null);if(!text)return {data:{session:null},error:null};
     const saved=JSON.parse(text);
     if(saved.format==='sverka.github.session.v1'){
-     if(saved.expiresAt<Date.now())throw P.error('SESSION_EXPIRED');
+     // Прежний срок 14 дней больше не завершает вход: актуальные права проверяет resume.
      const profile=await this.storage.openSession(saved.sealed);this.checkAuth(generation);await this.session.resume(profile);this.checkAuth(generation);
      if(this.session.info()?.user?.id!==saved.user?.id)throw P.error('SESSION_CHANGED');
     }else if(saved.refresh_token&&saved.user?.id){

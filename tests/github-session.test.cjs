@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const {randomUUID,randomBytes}=require('node:crypto');
 const P=require('../assets/github/protocol.js'),S=require('../assets/github/store.cjs'),V=require('../assets/github/vault.js'),{Session,loginPath}=require('../assets/github/session.js');
 const password='Вымышленный-длинный-пароль-123';
-async function fixture(){
+async function fixture(options={}){
  const store='session_test',id=randomUUID(),profile={id,epoch:1,...await P.identity(),readKey:randomBytes(32).toString('base64')};
  let now=Date.now(),head='a'.repeat(40),publication=0;const reads=[],files=new Map();
  const vault=await V.lock(profile,password,store);files.set(await loginPath(store,'fixture@staff.test'),vault);
@@ -11,8 +11,8 @@ async function fixture(){
  // В Git изменение файлов всегда создаёт новый SHA, включая откат содержимого.
  async function publish(value=view,revision=1){if(publication++)head=require('node:crypto').createHash('sha1').update(String(publication)).digest('hex');files.set('data/v1/views/'+id+'.enc',await S.sealKey(value,profile.readKey,{store,audience:id,revision}));}
  await publish();
- const config={store,head:async()=>head,read:async(path,ref)=>{reads.push({path,ref});return files.get(path);},now:()=>now};
- return {profile,view,files,config,reads,publish,session:new Session(config),expire:()=>{now+=16*60*1000;}};
+ const config={store,head:async()=>head,read:async(path,ref)=>{reads.push({path,ref});return files.get(path);},now:()=>now,...options};
+ return {profile,view,files,config,reads,publish,session:new Session(config),expire:()=>{now+=16*60*1000;},advance:ms=>{now+=ms;}};
 }
 test('Вход открывает личный набор из того же коммита и не возвращает пароль или ключи интерфейсу',async()=>{
  const f=await fixture(),events=[];f.session.onChange(ev=>events.push(ev));
@@ -26,12 +26,42 @@ test('Неверный пароль и чужой набор не создают
  const f=await fixture();await assert.rejects(f.session.signIn('fixture@staff.test','Другой-вымышленный-пароль'),{code:'PROFILE_UNLOCK_FAILED'});assert.equal(f.session.info(),null);
  await f.publish({...f.view,actor:randomUUID()});await assert.rejects(f.session.signIn('fixture@staff.test',password),{code:'INVALID_VIEW'});assert.equal(f.session.info(),null);
 });
-test('Отзыв доступа, истечение сессии и ошибка обновления закрывают ключи и старый набор',async()=>{
+test('Отзыв доступа и явно ограниченный срок сессии закрывают ключи и старый набор',async()=>{
  const f=await fixture();await f.session.signIn('fixture@staff.test',password);
  await f.publish({...f.view,revoked:true,bootstrap:null},2);await assert.rejects(f.session.refresh(),{code:'ACCESS_DENIED'});assert.equal(f.session.info(),null);
  await f.publish(f.view,3);await f.session.signIn('fixture@staff.test',password);f.expire();assert.throws(()=>f.session.require(),{code:'SESSION_EXPIRED'});assert.equal(f.session.info(),null);
- await f.session.signIn('fixture@staff.test',password);f.session.head=async()=>{throw new Error('network');};f.session.current.reader.head=f.session.head;
- await assert.rejects(f.session.refresh());assert.equal(f.session.info(),null);
+});
+test('Запомненный вход не истекает после длительного бездействия, но ручной выход закрывает его',async()=>{
+ const f=await fixture({lifetimeMs:null}),events=[];f.session.onChange(e=>events.push(e));
+ await f.session.signIn('fixture@staff.test',password);f.advance(10*365*86400000);
+ assert.equal(f.session.info()?.user.id,f.profile.id);assert.equal(f.session.require().profile.id,f.profile.id);
+ assert.equal((await f.session.refresh()).me.user_id,f.profile.id);
+ f.session.signOut();assert.equal(f.session.info(),null);assert.deepEqual(events,['SIGNED_IN','SIGNED_OUT']);
+});
+test('Обрыв сети не завершает вход и не выдаёт старый набор за свежий; повтор восстанавливает чтение',async()=>{
+ const f=await fixture(),events=[];await f.session.signIn('fixture@staff.test',password);f.session.onChange(e=>events.push(e));
+ const current=f.session.current,head=current.reader.head;
+ for(const error of [new TypeError('Failed to fetch'),...['401','403','429','503'].map(s=>Object.assign(Error('GITHUB_'+s),{code:'GITHUB_'+s,status:Number(s)})),Object.assign(Error('timeout'),{name:'TimeoutError'})]){
+  current.reader.head=async()=>{throw error;};await assert.rejects(f.session.refresh());
+  assert.equal(f.session.current,current);assert.ok(f.session.info());
+  await assert.rejects(current.reader.table('orders'),{code:'VIEW_NOT_READY'});
+  current.reader.head=head;assert.equal((await f.session.refresh()).me.user_id,f.profile.id);
+ }
+ assert.deepEqual(events,[]);
+ await f.publish({...f.view,revoked:true,bootstrap:null},2);await assert.rejects(f.session.refresh(),{code:'ACCESS_DENIED'});
+ assert.equal(f.session.info(),null);assert.deepEqual(events,['SIGNED_OUT']);
+});
+test('Ошибка чтения части таблицы сохраняет вход; повтор заново проверяет набор',async()=>{
+ const f=await fixture(),tables={orders:Array.from({length:16},(_,i)=>'orders_'+i)},chunks={};
+ for(const name of tables.orders)chunks[name]={empty:true,hash:'fixture'};
+ const audience=f.profile.id+'_orders_0',path='data/v1/views/'+audience+'.enc';chunks.orders_0={path,audience,revision:1,hash:'fixture'};
+ f.files.set(path,await S.sealKey(['{"id":"fixture","amount":"123.45"}'],f.profile.readKey,{store:f.config.store,audience,revision:1}));
+ await f.publish({...f.view,tables,chunks});await f.session.signIn('fixture@staff.test',password);
+ const current=f.session.current,read=current.reader.read;let failed=true;
+ current.reader.read=async(p,h)=>{if(failed&&p===path)throw TypeError('Failed to fetch');return read(p,h);};
+ await assert.rejects(f.session.table('orders'));assert.ok(f.session.current===current);assert.ok(f.session.info());
+ await assert.rejects(current.reader.table('orders'),{code:'VIEW_NOT_READY'});
+ failed=false;assert.equal((await f.session.table('orders'))[0].amount,'123.45');
 });
 test('Опоздавший ответ входа после выхода не открывает программу повторно',async()=>{
  const f=await fixture();let resolve;

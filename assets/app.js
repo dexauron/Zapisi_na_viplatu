@@ -27,6 +27,7 @@
   // ---------- общие помощники ----------
   const fail = (error) => { if (error) A.toast(humanError(error), true); return !!error; };
   function humanError(e) {
+    if(/^(?:IMPORT_|LOCAL_READ_)/.test(e?.code||'')&&window.SverkaGitClient)return window.SverkaGitClient.human(e).message;
     const m = e?.message || String(e);
     if (/foreign key|violates foreign/i.test(m)) return 'Нельзя удалить: есть связанные записи';
     if (/duplicate key/i.test(m)) return 'Такая запись уже есть';
@@ -43,7 +44,11 @@
     const amount = Number(value);
     return amount <= 9999999999.99 ? amount : NaN;
   };
-  const repById = (id) => st.reps.find((r) => r.id === id);
+  let repIndexSource,repIndexSize=-1,repIndex=new Map();
+  const repById = (id) => {
+    if(repIndexSource!==st.reps||repIndexSize!==st.reps.length){repIndexSource=st.reps;repIndexSize=st.reps.length;repIndex=new Map(st.reps.map(r=>[r.id,r]));}
+    return repIndex.get(id);
+  };
   const storeById = (id) => st.stores.find((s) => s.id === id);
   const coKey = (c) => String(c || '').toLowerCase().replace(/ё/g, 'е').replace(/[\s.,«»"']+/g, '');
   const repLabel = (r) => (r ? r.full_name + (r.company ? ` · ${r.company}` : '') : '—');
@@ -1046,9 +1051,10 @@
     const have = new Set(list.map((x) => x.id));
     for (const x of rows || []) if (!have.has(x.id)) list.push(x);
   }
-  function repDetail(id, tab = null) {
+  function repDetail(id, tab = null, initialQuery = '') {
     const r = repById(id); if (!r) return;
-    let ords, wait, pays, unpaid, docs = null, debt = null;
+    let ords, wait, pays, unpaid, docs = null, debt = null, docsError = null, docQuery = initialQuery, docIndex = new Map(), historySeq = 0;
+    const historyOwner=accountId;
     const recount = () => {
       ords = st.orders.filter((o) => o.rep_id === id).sort((a, b) => b.order_date.localeCompare(a.order_date));
       wait = ords.filter((o) => o.status === 'ordered');
@@ -1091,7 +1097,7 @@
     let cur = tab;
     const drawSeg = () => { api.body.querySelector('#rseg').innerHTML = tabs().map(([k, l]) => `<button data-k="${k}" class="${k === cur ? 'on' : ''}">${E(l)}</button>`).join(''); };
     drawSeg();
-    const docById = () => new Map((docs || []).map((d) => [d.id, d]));
+    const docById = () => docIndex;
     function payWarn(x) {
       const d = x.doc_id && docs ? docById().get(x.doc_id) : null;
       return d && x.status === 'paid' && !d.deleted && Number(d.open) > 0 ? 'в 1С не оплачено' : '';
@@ -1129,9 +1135,11 @@
       return `${docLabel(d)} ${A.docNo(d)}`.trim();
     }
     function docsHtml() {
+      if(docsError)return A.emptyState('Не удалось загрузить документы 1С',humanError(docsError))+'<button type="button" class="btn plain" data-doc-retry>Повторить загрузку</button>';
       if (!docs) return A.skeleton(6);
       if (!docs.length) return A.emptyState('Документов 1С нет', 'Загрузите выгрузки 1С: ☰ → «Загрузить из 1С»');
       let html = window.Act ? '<button class="btn plain" type="button" data-act="act" style="margin:4px 0 0">Акт сверки · PDF</button>' : '';
+      if(A.lists)return html+`<label class="field"><span>Найти документ</span><input type="search" data-doc-query placeholder="Номер, сумма или дата" value="${E(docQuery)}"></label><div data-doc-list></div>`;
       const open = docs.filter((d) => d.kind === 'in' && !d.deleted && Number(d.open) > 0).sort((a, b) => a.at.localeCompare(b.at));
       html += '';
       if (open.length) {
@@ -1148,7 +1156,10 @@
     }
     function bindDocs() {
       const bind=root=>root.querySelectorAll('[data-doc]').forEach(c=>c.onclick=()=>docSheet(docById().get(c.dataset.doc)));
-      if(A.lists&&docs?.length){box.innerHTML=(window.Act?'<button class="btn plain" data-act="act">Акт сверки · PDF</button>':'')+'<div data-doc-list></div>';A.lists.mount(box.querySelector('[data-doc-list]'),{key:'rep.documents',rows:docs,group:'month',renderRow:docRow,onPaint:bind,meta:d=>({id:d.id,supplierId:id,representativeId:id,supplier:r.full_name,representative:r.full_name,company:r.company,date:d.at.slice(0,10),month:d.at.slice(0,7),number:d.in_no||d.num,amount:Number(d.inc)||Number(d.dec),status:d.deleted?'Удалён':docLabel(d),attention:!d.deleted&&d.kind==='in'&&Number(d.open)>0,...(d.kind==='in'&&!d.deleted?{debt:A.toCents(d.open)}:{})})});}else bind(box);
+      const retry=box.querySelector('[data-doc-retry]');if(retry)retry.onclick=loadRepHistory;
+      const host=box.querySelector('[data-doc-list]');if(!host){bind(box);return;}
+      const paint=()=>{const rows=A.rank(docQuery,docs,d=>({names:[r.full_name,d.title,d.comment],companies:[r.company],numbers:[d.num,d.in_no],amounts:[d.inc,d.dec,d.open],dates:[d.at.slice(0,10)]}));A.lists.mount(host,{key:'rep.documents',rows,query:docQuery,group:'month',renderRow:docRow,onPaint:bind,meta:d=>({id:d.id,supplierId:id,representativeId:id,supplier:r.full_name,representative:r.full_name,company:r.company,date:d.at.slice(0,10),month:d.at.slice(0,7),number:d.in_no||d.num,amount:Number(d.inc)||Number(d.dec),status:d.deleted?'Удалён':docLabel(d),attention:!d.deleted&&d.kind==='in'&&Number(d.open)>0,...(d.kind==='in'&&!d.deleted?{debt:A.toCents(d.open)}:{})})});};
+      let searchTimer;paint();box.querySelector('[data-doc-query]').oninput=e=>{docQuery=e.target.value;clearTimeout(searchTimer);searchTimer=setTimeout(()=>{if(host.isConnected)paint();},180);};
     }
     function docSheet(d) {
       if (!d) return;
@@ -1174,12 +1185,17 @@
     api.body.querySelector('.sib')?.addEventListener('click', (e) => { const b = e.target.closest('[data-sib]'); if (b) { A.haptic(); repDetail(b.dataset.sib, cur); } });
     showTab(tab);
     // Вся история поставщика и документы 1С — по запросу (стартовая загрузка берёт только свежее)
-    if (navigator.onLine) sb.rpc('rep_history', { p_rep: id }).then(({ data, error }) => {
-      if (error || !data || !api.el.isConnected) { if (!data && cur === 'docs') { docs = []; showTab('docs'); } return; }
+    async function loadRepHistory(){
+      const seq=++historySeq;docsError=null;if(!docs&&cur==='docs')showTab('docs');
+      const {data,error}=await sb.rpc('rep_history',{p_rep:id});
+      if(seq!==historySeq||historyOwner!==accountId||!api.el.isConnected)return;
+      if(error||!data){docsError=error||new Error('Сервер не вернул историю документов');if(cur==='docs')showTab('docs');return;}
       mergeRows(st.orders, data.orders); if (data.payouts) mergeRows(st.payouts, data.payouts);
       docs = data.docs || []; debt = data.debt != null && docs.length ? Number(data.debt) : null;
+      docIndex=new Map(docs.map(d=>[d.id,d]));
       recount(); api.body.querySelector('#rstats').innerHTML = statsHtml(); showTab(cur);
-    });
+    }
+    if(navigator.onLine)loadRepHistory();else{docsError=new Error('Нет сети. Подключитесь к интернету и повторите загрузку');if(cur==='docs')showTab('docs');}
     onActs(api, {
       order: () => orderForm(null, { rep_id: id }),
       payout: () => payoutForm(null, { rep_id: id }),
@@ -1786,6 +1802,7 @@
     frame('1С', null, 'sum', 'Поставщик, № накладной, сумма');
     $('body').innerHTML = `<div id="one-top"></div><div id="one-list">${A.skeleton(6)}</div>
       <div class="section-h"><span>Данные 1С</span></div><div class="list">
+        <button class="cell action" data-one="all-docs">Все загруженные документы</button>
         <button class="cell action" data-one="import">Загрузить из 1С</button>
         <button class="cell action" data-one="factual">Фактические долги по бумажным накладным</button>
         <button class="cell action" data-one="registers">Причины возвратов и списаний</button>
@@ -1878,6 +1895,7 @@
         .map(([k, l]) => `<button data-f="${k}" class="${st.one.flt === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="segmented" data-g="view" style="margin-top:-4px">${[['reps', 'По поставщикам'], ['docs', 'По накладным']]
         .map(([k, l]) => `<button data-v="${k}" class="${view === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    if(!A.lists){
     if (view === 'reps') {
       const groups = [...A.groupBy(matchedRows, (d) => d.rep_id).entries()].map(([rid, items]) => ({ rid, items, sum: openSum(items), first: items[0] }));
       if (!q) groups.sort((a, b) => b.sum - a.sum);
@@ -1910,8 +1928,9 @@
       }).join('')}</div>` : A.emptyState('Ничего не найдено');
       if (list.length > limit) html += '<button class="btn plain" type="button" data-more>Показать ещё</button>';
     }
+    }
     box.innerHTML = html;
-    if(A.lists){box.querySelectorAll('.list,[data-more]').forEach(el=>el.remove());const host=document.createElement('div');box.append(host);A.lists.mount(host,{key:'app.invoices',rows:matchedRows,query:q,group:view==='reps'?'supplier':'date',
+    if(A.lists){const host=document.createElement('div');box.append(host);A.lists.mount(host,{key:'app.invoices',rows:matchedRows,query:q,group:view==='reps'?'supplier':'date',
       renderRow:d=>{const r=repById(d.rep_id);return `<button class="cell" data-rep="${E(d.rep_id)}"><div class="main"><b>${E(r?.full_name||'—')}</b><div class="s">${E(A.docNo({...d,kind:'in'}))} · ${E(A.fmtShort(d.at.slice(0,10)))}</div></div><div class="r"><div class="amt">${A.fmtMoney(d.open)}</div>${A.pill(d.rec?A.payView(d.rec):{label:'Нет записи',c:'orange'})}</div></button>`;},
       meta:d=>{const r=repById(d.rep_id);return {id:d.id,supplierId:d.rep_id,representativeId:d.rep_id,supplier:r?.full_name,representative:r?.full_name,company:r?.company,date:d.at.slice(0,10),month:d.at.slice(0,7),number:d.in_no||d.num,amount:d.open,status:d.rec?A.payView(d.rec).label:'Без записи',debt:A.toCents(d.open),attention:!d.rec};}});}
   }
@@ -1922,6 +1941,7 @@
     if (e.target.closest('[data-more]')) { st.one.limit += 300; drawOneList(); return; }
     const a = e.target.closest('[data-one]')?.dataset.one;
     if (a === 'retry') return renderSummary();
+    if (a === 'all-docs') return allDocuments();
     if (a === 'import') return import1C();
     if (a === 'factual') return window.FactualDebt.open({ A, sb, owner: () => isAdmin() ? st.me.user_id : null, history: (id) => repDetail(id, 'docs') });
     if (a === 'registers') return showRegisterReports();
@@ -1930,6 +1950,29 @@
     const c = e.target.closest('[data-rep]'); if (c) repDetail(c.dataset.rep, 'docs');
   }
   // Одна выгрузка вместо двух: неоплаченные накладные, возраст долга и месяцы — листами одного файла
+  async function readAllDocuments(progress=()=>{}){
+    const owner=accountId;
+    if(typeof sb.documents==='function'){const rows=await sb.documents();if(owner!==accountId)throw new Error('Учётная запись изменилась');progress(rows.length);return rows;}
+    const docs=[];
+    for(let offset=0;;offset+=1000){
+      const {data,error}=await sb.from('docs').select('*').order('id').range(offset,offset+999);
+      if(error)throw error;if(owner!==accountId)throw new Error('Учётная запись изменилась');
+      docs.push(...data);progress(docs.length);if(data.length<1000)return docs;
+    }
+  }
+  function allDocuments(){
+    const owner=accountId,api=A.sheet({title:'Все документы 1С',presentation:'page',noDraft:true,body:`<p class="footer-note">Здесь доступны все загруженные документы, включая оплаченные накладные. Основной экран 1С показывает неоплаченные.</p><label class="field"><span>Найти документ</span><input type="search" data-archive-query placeholder="Поставщик, ИП, номер, сумма или дата"></label><label class="field"><span>Документы</span><select data-archive-kind><option value="all">Все действующие</option><option value="in">Накладные</option><option value="pay">Оплаты</option><option value="ret">Возвраты</option><option value="deleted">Помеченные удалёнными в 1С</option></select></label><div data-archive-list>${A.skeleton(5)}</div>`});
+    const host=api.body.querySelector('[data-archive-list]');let docs=[],searchTimer;
+    const valid=()=>owner===accountId&&api.el.isConnected;
+    const paint=()=>{
+      if(!valid())return;const query=api.body.querySelector('[data-archive-query]').value,kind=api.body.querySelector('[data-archive-kind]').value;
+      const rows=A.rank(query,docs.filter(d=>kind==='deleted'?d.deleted:!d.deleted&&(kind==='all'||d.kind===kind)),d=>{const r=repById(d.rep_id);return {names:[r?.full_name,d.kontr,d.title],companies:[r?.company],numbers:[d.num,d.in_no],amounts:[d.inc,d.dec,d.open_amount],dates:[d.doc_at?.slice(0,10)]};});
+      A.lists.mount(host,{key:'all.documents',rows,query,renderRow:d=>{const r=repById(d.rep_id);return `<button class="cell" data-archive-doc="${E(d.id)}"><div class="main"><b>${E(r?.full_name||d.kontr||'Поставщик')}</b><div class="s">${E(d.title)} · ${E(d.in_no||d.num)} · ${E(A.fmtDate(d.doc_at.slice(0,10)))}</div></div><div class="r">${A.fmtMoney(Number(d.inc)||Number(d.dec))}</div></button>`;},meta:d=>{const r=repById(d.rep_id);return {id:d.id,supplierId:d.rep_id,supplier:r?.full_name||d.kontr,company:r?.company,date:d.doc_at.slice(0,10),number:d.in_no||d.num,amount:Number(d.inc)||Number(d.dec),status:d.deleted?'Удалён в 1С':d.kind==='in'?(Number(d.open_amount)>0?'Не оплачен':'Оплачен'):d.title};}});
+    };
+    const load=async()=>{host.innerHTML=A.skeleton(5);try{docs=await readAllDocuments(n=>{if(valid())host.textContent='Загружено документов: '+n;});paint();}catch(e){if(valid()){host.innerHTML=A.emptyState('Не удалось загрузить документы',humanError(e))+'<button type="button" class="btn plain" data-archive-retry>Повторить загрузку</button>';host.querySelector('[data-archive-retry]').onclick=load;}}};
+    api.body.querySelector('[data-archive-query]').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(paint,180);};api.body.querySelector('[data-archive-kind]').onchange=paint;
+    host.addEventListener('click',e=>{const id=e.target.closest('[data-archive-doc]')?.dataset.archiveDoc,d=docs.find(d=>d.id===id);if(d)repDetail(d.rep_id,'docs',d.in_no||d.num);});load();
+  }
   function oneExcel() {
     const d = st.one.stats || {}, rows = oneRows();
     if (!st.one.rows) return A.toast('Данные ещё загружаются', true);
@@ -2398,19 +2441,34 @@
       <div class="footer-note" style="margin:12px 4px">Для списка документов или справочника в 1С выберите «Ещё» → «Вывести список» и сохраните в Excel.
         Ведомость взаиморасчётов и регистры причин сохраните в Excel вместе с итогами. Можно выбрать несколько файлов сразу.</div>
       <input type="file" id="imp-file" accept=".xls,.xlsx" multiple class="hidden">
+      <div data-pending-import></div>
       <button class="btn blue" type="button" data-act="pick">Выбрать файлы</button>
       <div id="imp-preview"></div>` });
     const f = api.body, input = f.querySelector('#imp-file'), box = f.querySelector('#imp-preview');
     const pick = f.querySelector('[data-act=pick]');
     let parsed = [], groups = [], reports = [], docStats = new Map(), running = false;
     const line = importLine, n = importCount;
+    const batchProgress=job=>{const el=f.querySelector('#imp-progress');if(el&&!api.closed){const done=job.operations.slice(0,job.next).reduce((sum,op)=>sum+op.groups.reduce((n,g)=>n+g.rows.length,0),0);el.textContent=`Подтверждено документов: ${n(done)} из ${n(job.rows)}. Можно закрыть окно. После открытия программы загрузка продолжится.`;}};
+    async function pendingImport(){
+      if(!sb.pendingImport||api.closed)return;const area=f.querySelector('[data-pending-import]');
+      try{const job=await sb.pendingImport();if(api.closed)return;
+        area.innerHTML=job?.status==='pending'?`<p class="footer-note">Продолжается предыдущая загрузка: ${E(job.files.map(x=>x.name).join(', '))}. Сохранено документов: ${n(job.confirmedRows||0)} из ${n(job.rows)}. Файлы повторно выбирать не нужно.</p><button class="btn plain" data-import-resume>Продолжить и показать результат</button>`:'';
+        if(job&&['rejected','needs_review'].includes(job.status))area.innerHTML=`<p class="footer-note warn">Предыдущая загрузка остановлена: ${E(humanError({code:job.failure,message:job.failure}))}. Сохранённые документы остаются в базе.</p>`;
+        const resume=area.querySelector('[data-import-resume]');if(resume)resume.onclick=async()=>{if(running)return;running=true;api.busy(true);box.innerHTML='<div id="imp-progress" class="footer-note">Продолжаем загрузку…</div>';try{const done=await sb.resumeImport({progress:batchProgress});if(api.closed)return;const totals=done.results.reduce((sum,r)=>({added:sum.added+(r.added||0),updated:sum.updated+(r.updated||0),same:sum.same+(r.same||0)}),{added:0,updated:0,same:0});box.innerHTML='<div class="section-h"><span>Загрузка завершена</span></div><div class="list">'+line('Новых документов',n(totals.added))+line('Изменилось',n(totals.updated))+line('Без изменений',n(totals.same))+'</div>';area.innerHTML='';api.markSaved?.();if(await loadAll()){lastLoad=Date.now();render();}}catch(e){if(!api.closed){box.innerHTML=A.emptyState('Загрузка сохранена для продолжения',humanError(e));pendingImport();}}finally{running=false;api.busy(false);}};
+      }catch(e){if(!api.closed)area.innerHTML=`<p class="footer-note warn">${E(humanError(e))}</p>`;}
+    }
+    pendingImport();
     const balanceButtons = () => parsed.map((p, i) => p.balances
       ? `<button class="btn plain" type="button" data-balance-file="${i}">Проверить остатки · ${E(p.name)}</button>` : '').join('');
     f.addEventListener('click', (event) => {
       const i = event.target.closest('[data-balance-file]')?.dataset.balanceFile;
       if (i != null && !running && parsed[Number(i)]?.balances) checkSupplierBalances(parsed[Number(i)]);
     });
-    onActs(api, { pick: () => input.click(), run: () => run(), diff: async () => { const b=f.querySelector('[data-act=diff]'); if(!b||running)return; b.disabled=true; try { const owner=accountId,docs=[]; for(let offset=0;;offset+=1000){const {data,error}=await sb.from('docs').select('*').order('id').range(offset,offset+999);if(error)throw error;if(owner!==accountId||api.closed)return;docs.push(...data);b.textContent='Сравниваем: прочитано '+docs.length+' документов';if(data.length<1000)break;} A.mountImportDiff(f.querySelector('#imp-diff'),window.SverkaImportDiff.compare(groups,docs));b.textContent='Обновить сравнение'; } catch(e){A.toast(humanError(e),true);} finally{b.disabled=false;} } });
+    onActs(api, { pick: () => input.click(), run: () => run(), diff: async () => {
+      const b=f.querySelector('[data-act=diff]');if(!b||running)return;b.disabled=true;
+      try{const owner=accountId;const docs=await readAllDocuments(n=>{if(!api.closed)b.textContent='Сравниваем: прочитано '+n+' документов';});if(owner!==accountId||api.closed)return;A.mountImportDiff(f.querySelector('#imp-diff'),window.SverkaImportDiff.compare(groups,docs));b.textContent='Обновить сравнение';}
+      catch(e){A.toast(humanError(e),true);}finally{b.disabled=false;}
+    }});
     input.addEventListener('change', async () => {
       const files = [...input.files]; input.value = ''; if (!files.length) return;
       if (running) return;
@@ -2474,11 +2532,13 @@
     async function run() {
       if (running || !parsed.length) return;
       running = true;
+      const runOwner=accountId,checkOwner=()=>{if(runOwner!==accountId)throw new Error('Учётная запись изменилась. Загрузка остановлена.');};
       const prog = f.querySelector('#imp-progress'), say = (t) => { prog.textContent = t; };
       api.busy(true);
       const res = { added: 0, updated: 0, same: 0, reps_added: 0 }; let fin = null, repsRes = null;
       try {
         if (reports.length) {
+          checkOwner();
           say('Отчёты по причинам…');
           const imported_at = new Date().toISOString();
           const { error } = await sb.from('one_c_register_reports').upsert(reports.map((r) => ({ ...r, imported_at })),
@@ -2486,16 +2546,23 @@
           if (error) throw error;
         }
         for (const p of parsed.filter((x) => x.info.kind === 'kontr')) {
+          checkOwner();
           say('Справочник контрагентов…');
           const { data, error } = await sb.rpc('import_reps', { p_rows: p.reps, p_deactivate_missing: false }); if (error) throw error;
           repsRes = data;
         }
         const docFiles = parsed.filter((x) => x.info.kind === 'list' || x.info.kind === 'vzaimo');
-        if (groups.length) {
+        if(groups.length&&typeof sb.importDocuments==='function'){
+          checkOwner();
+          say('Подготавливаем и сохраняем загрузку…');
+          const job=await sb.importDocuments({groups,scopes:docFiles.map(x=>x.scope).filter(x=>x.from),files:docFiles.map(x=>({name:x.name,kind:x.info.object,rows:x.rows.length}))},{progress:batchProgress});
+          for(const result of job.results){for(const k of Object.keys(res))res[k]+=result[k]||0;if(result.finish)fin=result.finish;}
+        }else if (groups.length) {
           const total = groups.reduce((a, g) => a + g.rows.length, 0);
           const imp = uuid(); let done = 0;
           for (const g of groups) {
             for (let i = 0; i < g.rows.length; i += 2000) {
+              checkOwner();
               say(`Документы: ${done.toLocaleString('ru-RU')} из ${total.toLocaleString('ru-RU')}…`);
               const { data, error } = await sb.rpc('import_docs', { p_import: imp, p_fields: g.fields, p_rows: g.rows.slice(i, i + 2000) });
               if (error) throw error;
@@ -2504,6 +2571,7 @@
             }
           }
           say('Проверка удалённых в 1С…');
+          checkOwner();
           const { data, error } = await sb.rpc('finish_import', { p_import: imp, p_scopes: docFiles.map((x) => x.scope).filter((x) => x.from),
             p_files: docFiles.map((x) => ({ name: x.name, kind: x.info.object, rows: x.rows.length })) });
           if (error) throw error;
@@ -2513,6 +2581,7 @@
           const bulk=!!sb.reconcileMany&&sb.session?.current?.bootstrap?.github?.bulkReconcile;
           const batchSize=bulk?5000:100;
           for (let i = 0; i < reps.length; i += batchSize) {
+            checkOwner();
             say(`Сверка с заказами и записями: ${i} из ${reps.length} поставщиков. Ожидаем подтверждения…`);
             const r = bulk?await sb.reconcileMany(reps.slice(i,i+batchSize)):await sb.rpc('reconcile', { p_reps: reps.slice(i,i+batchSize) }); if (r.error) throw r.error;
             for (const k of ['orders', 'payouts_linked', 'payouts_reserved']) fin[k] += r.data[k] || 0;
@@ -2520,9 +2589,11 @@
         }
       } catch (e) {
         running = false; api.busy(false);
-        say('Загрузка прервана. Принятые пакеты сохранены. Повторите импорт этого набора файлов.');
+        say(sb.importDocuments?'Загрузка остановлена. Сохранённые пакеты не потеряны. Проверьте сообщение об ошибке.':'Загрузка прервана. Принятые пакеты сохранены. Повторите импорт этого набора файлов.');
+        pendingImport();
         return A.toast(humanError(e), true);
       }
+      if(runOwner!==accountId)return;
       if (await loadAll()) { lastLoad = Date.now(); render(); }
       box.innerHTML = `<div class="section-h"><span>Готово</span></div><div class="list">
           ${reports.length ? line('Отчётов по причинам загружено', n(reports.length)) : ''}

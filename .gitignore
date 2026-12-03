@@ -4,6 +4,8 @@ node_modules/
 .DS_Store
 _site/
 *.log
+__pycache__/
+*.py[cod]
 # Адрес и ключ проекта: на сайте собираются из переменных GitHub, локально — копия config.example.js
 assets/config.js
 supabase/.temp/

@@ -114,7 +114,8 @@ class Session{
     // Выбор до входа в очередь мог увидеть reader.current=null при другом refresh.
     const selected=availableOnly?names.filter(name=>Object.hasOwn(c.reader.current.view.tables,name)):names;
     const entries=await Promise.all(selected.map(async name=>[name,await c.reader.table(name,{raw})]));
-    return {head:view.head,revision:view.revision,identity:clone(c.identity),bootstrap:clone(view.bootstrap),tables:Object.fromEntries(entries)};
+    const versions=Object.fromEntries(selected.map(name=>[name,P.canonical(c.reader.current.view.tables[name].map(id=>c.reader.current.view.chunks[id]))]));
+    return {head:view.head,revision:view.revision,identity:clone(c.identity),bootstrap:clone(view.bootstrap),versions,tables:Object.fromEntries(entries)};
    }catch(e){this.readFailed(c,e);throw e;}
   });
  }

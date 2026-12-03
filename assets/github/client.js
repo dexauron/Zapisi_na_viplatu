@@ -18,7 +18,7 @@ async function uploadBytes(operation,{compress=true}={}){
 }
 function human(error){
  const code=error?.code||'';
- const labels={FILE_TYPE_NOT_ALLOWED:'Поддерживаются PDF, фото, Excel, TXT и CSV. Проверьте формат файла',INVALID_FILE:'Не удалось прочитать файл',FILE_LIMIT:'В одной карточке можно хранить до 20 файлов',FILE_STORAGE_LIMIT:'Достигнут общий объём вложений 50 МБ. Обратитесь к администратору',WORKSPACE_LIMIT:'Достигнут объём обсуждений. Обратитесь к администратору',INVALID_COMMENT:'Комментарий: от 1 до 4000 символов',PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
+ const labels={IMPORT_ALREADY_PENDING:'Предыдущая загрузка ещё не завершена. Продолжите её в окне загрузки',IMPORT_LOCK_UNAVAILABLE:'Браузер не поддерживает безопасное продолжение импорта. Обновите браузер',IMPORT_ROW_TOO_LARGE:'В выгрузке слишком большая строка. Проверьте файл',IMPORT_REJECTED:'Загрузка отклонена. Проверьте файл перед повторной загрузкой',LOCAL_READ_TIMEOUT:'Расчёт занял слишком много времени. Повторите загрузку',FILE_TYPE_NOT_ALLOWED:'Поддерживаются PDF, фото, Excel, TXT и CSV. Проверьте формат файла',INVALID_FILE:'Не удалось прочитать файл',FILE_LIMIT:'В одной карточке можно хранить до 20 файлов',FILE_STORAGE_LIMIT:'Достигнут общий объём вложений 50 МБ. Обратитесь к администратору',WORKSPACE_LIMIT:'Достигнут объём обсуждений. Обратитесь к администратору',INVALID_COMMENT:'Комментарий: от 1 до 4000 символов',PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
  const retryable=root.SverkaGitSession?.isTemporaryReadError?.(error)===true;
  return {...error,code,...(retryable?{retryable:true}:{}),message:labels[code]||(retryable?'Нет связи с хранилищем. Повторите после восстановления подключения':error?.message)||code||'Не удалось выполнить действие'};
 }
@@ -66,7 +66,7 @@ class Client{
     if(event.key!==this.storageKey)return;
     let saved;try{saved=JSON.parse(event.newValue);}catch{}
     if(this.session.current&&saved?.user?.id===this.session.info()?.user?.id&&saved?.sealed?.actor===this.session.current.profile.id)return;
-    this.generation++;this.resuming=null;this.session.signOut();this.transport.token=null;this.worker?.terminate();this.worker=null;
+    this.generation++;this.resuming=null;this.importing=null;this.session.signOut();this.transport.token=null;this.worker?.terminate();this.worker=null;
     for(const job of this.pendingRequests.values())job.reject(P.error('SESSION_CHANGED'));this.pendingRequests.clear();this.status('');
    });
   }
@@ -126,7 +126,7 @@ class Client{
   try{return await task;}finally{if(this.resuming===task)this.resuming=null;}
  }
  async signOut(){
-  const current=this.session.current;this.generation++;this.resuming=null;localStorage.removeItem(this.storageKey);this.session.signOut();this.transport.token=null;
+  const current=this.session.current;this.generation++;this.resuming=null;this.importing=null;localStorage.removeItem(this.storageKey);this.session.signOut();this.transport.token=null;
   this.worker?.terminate();this.worker=null;for(const value of this.pendingRequests.values())value.reject(P.error('SESSION_CHANGED'));this.pendingRequests.clear();
   this.status('');if(current)await this.storage.remove('keys',current.profile.id).catch(()=>{});return {error:null};
  }
@@ -182,9 +182,18 @@ class Client{
    const url=new URL('assets/github/read-worker.mjs',document.baseURI);url.searchParams.set('v',this.config.CODE_VERSION||'local');
    this.worker=new Worker(url,{type:'module'});
    this.worker.onmessage=({data})=>{const job=this.pendingRequests.get(data.id);if(!job)return;this.pendingRequests.delete(data.id);data.error?job.reject(data.error):job.resolve(data.data);};
-   this.worker.onerror=()=>{for(const job of this.pendingRequests.values())job.reject(P.error('LOCAL_READ_FAILED'));this.pendingRequests.clear();this.worker.terminate();this.worker=null;};
+   const worker=this.worker;
+   this.worker.onerror=()=>{if(this.worker!==worker)return;this.worker=null;for(const job of this.pendingRequests.values())job.reject(P.error('LOCAL_READ_FAILED'));this.pendingRequests.clear();worker.terminate();};
   }
-  const id=crypto.randomUUID();return new Promise((resolve,reject)=>{this.pendingRequests.set(id,{resolve,reject});this.worker.postMessage({id,snapshot,operation});});
+  const id=crypto.randomUUID();return new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>{if(!this.pendingRequests.has(id))return;const worker=this.worker;this.worker=null;worker?.terminate();for(const job of this.pendingRequests.values())job.reject(P.error('LOCAL_READ_TIMEOUT'));this.pendingRequests.clear();},60000);
+   this.pendingRequests.set(id,{resolve:value=>{clearTimeout(timer);resolve(value);},reject:error=>{clearTimeout(timer);reject(error);}});
+   try{this.worker.postMessage({id,snapshot,operation});}catch(error){this.pendingRequests.get(id).reject(error);this.pendingRequests.delete(id);}
+  });
+ }
+ async documents(){
+  const generation=this.generation,current=await this.ensure();this.checkAuth(generation,current);
+  const docs=await this.session.table('docs');this.checkAuth(generation,current);return docs;
  }
  async queue(){const {current,queue}=await this.provider.binding();return {current,queue};}
  status(message,error=false){
@@ -214,7 +223,7 @@ class Client{
   })();this.waits.set(id,task);
   try{return await task;}finally{this.waits.delete(id);}
  }
- async mutate(operation,current,{background=false}={}){
+ async mutate(operation,current,{background=false,retain=false}={}){
   const generation=this.generation;this.checkAuth(generation,current);
   if(this.config.GITHUB_PREVIEW)throw P.error('PREVIEW_READ_ONLY');
   const fingerprint=await P.hash(operation),key='sverka-github-request:'+this.store+':'+current.profile.id+':'+fingerprint;
@@ -242,6 +251,7 @@ class Client{
    request.uiId ||= crypto.randomUUID();request.createdAt ||= new Date().toISOString();request.label ||= this.operationLabel(operation);
    if(request.status==='rejected'){await this.clearRejected(key,request);throw request.error;}
    const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
+   if(retain)request.retain=true;
    return this.finishRequest(key,fingerprint,request,current,save,{background});
   };
   const work=navigator.locks?.request?navigator.locks.request(key,{mode:'exclusive'},execute):execute();this.activeWork.set(key,work);
@@ -249,7 +259,7 @@ class Client{
  }
  async finishRequest(key,fingerprint,request,current,save,{background=false}={}){
   const generation=this.generation;this.checkAuth(generation,current);
-  if(request.status==='confirmed'){this.completed.set(key,request.final);await this.recordOperation(request,'confirmed');return request.result;}
+  if(request.status==='confirmed'){if(!request.retain)this.completed.set(key,request.final);await this.recordOperation(request,'confirmed');return request.result;}
   request.uiId ||= crypto.randomUUID();request.createdAt ||= new Date().toISOString();
   await this.recordOperation(request,'pending');
   // Части публикуются заранее; бизнес-операция ожидает подтверждения каждой части.
@@ -265,7 +275,7 @@ class Client{
   if(background)return {_queued:true};
   try{
    const result=await this.wait(request.final,current);this.checkAuth(generation,current);
-   request.status='confirmed';request.result=result;await save();await this.recordOperation(request,'confirmed');this.completed.set(key,request.final);
+   request.status='confirmed';request.result=result;await save();await this.recordOperation(request,'confirmed');if(!request.retain)this.completed.set(key,request.final);
    return result;
   }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.recordOperation(request,'rejected');await this.clearRejected(key,request);}throw e;}
  }
@@ -279,6 +289,29 @@ class Client{
  }
  async reconcileMany(reps){
   try{const generation=this.generation,operation={type:'reconcile_many',reps:clone(reps)},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
+ }
+ async importFlow(){
+  const generation=this.generation,current=await this.ensure();this.checkAuth(generation,current);
+  if(this.config.GITHUB_PREVIEW)throw P.error('PREVIEW_READ_ONLY');
+  if(current.bootstrap?.me?.role!=='admin')throw P.error('ACCESS_DENIED');
+  const flow=new root.SverkaGitImportBatch.Flow({storage:this.storage,store:this.store,profile:current.profile,
+   execute:async op=>{this.checkAuth(generation,current);return this.mutate(op,current,{retain:true});},
+   acknowledge:async op=>{
+    this.checkAuth(generation,current);const fingerprint=await P.hash(op),key='sverka-github-request:'+this.store+':'+current.profile.id+':'+fingerprint,raw=localStorage.getItem(key);if(!raw)return;
+    const request=await P.openKey(JSON.parse(raw),current.profile.readKey,{format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint});
+    if(request.status!=='confirmed')throw P.error('COMMAND_NOT_FINISHED');
+    await this.provider.acknowledge(request.final);this.checkAuth(generation,current);localStorage.removeItem(key);this.completed.delete(key);
+   }});return flow;
+ }
+ async pendingImport(){return (await this.importFlow()).summary();}
+ async importDocuments(input,{progress=()=>{}}={}){
+  const generation=this.generation,current=await this.ensure();this.checkAuth(generation,current);
+  const flow=await this.importFlow();await flow.create(input,{maxBytes:typeof CompressionStream==='function'?6*1024*1024:2*1024*1024});this.checkAuth(generation,current);return this.resumeImport({progress});
+ }
+ async resumeImport({progress=()=>{}}={}){
+  if(this.importing)return this.importing;
+  const flow=await this.importFlow(),task=flow.run(job=>{progress(job);window.dispatchEvent(new Event('sverka-import-progress'));});this.importing=task;
+  try{return await task;}finally{if(this.importing===task)this.importing=null;}
  }
  async workspace(input){
   try{const generation=this.generation,operation={type:'workspace',input:JSON.parse(JSON.stringify(input))},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
@@ -298,6 +331,7 @@ class Client{
   }
  }
  operationLabel(operation){
+  if(operation?.type==='import_docs_batch')return 'Импорт документов';
   if(operation?.type==='admin')return 'Изменение учётной записи';
   if(operation?.type==='workspace')return ({comment:'Комментарий',file:'Прикрепление файла',remove:'Удаление вложения'})[operation.input?.action]||'Изменение записи';
   if(operation?.type==='rpc')return ({set_payout_paid:'Подтверждение выдачи денег',confirm_receipt:'Подтверждение получения',my_confirm_receipt:'Подтверждение получения',import_docs:'Импорт документов',import_reps:'Импорт представителей',finish_import:'Завершение импорта',start_debt_check:'Новая сверка',review_debt_item:'Проверка накладной',confirm_debt_supplier:'Подтверждение сверки',update_debt_check:'Изменение сверки'})[operation.name]||'Сохранение изменений';
@@ -345,7 +379,7 @@ class Client{
     const key=localStorage.key(i);if(!key?.startsWith(prefix)||this.activeWork.has(key))continue;
     const fingerprint=key.slice(prefix.length),context={format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint};
     const request=await P.openKey(JSON.parse(localStorage.getItem(key)),current.profile.readKey,context);
-    if(request.status==='confirmed'){this.completed.set(key,request.final);continue;}
+    if(request.status==='confirmed'){if(!request.retain)this.completed.set(key,request.final);continue;}
     this.checkAuth(generation,current);
    if(request.status==='rejected'){this.status(request.error.message,true);await this.clearRejected(key,request);i--;continue;}
     const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
@@ -362,6 +396,9 @@ class Client{
     }else if(!this.activeWork.size)this.status(item.status==='needs_review'?'Проверьте неподтверждённые запросы перед повтором.':'Идёт сохранение в общую базу.');
    }
    if(this.session.current!==current)return;
+   if(!this.importing&&current.bootstrap?.me?.role==='admin'&&root.SverkaGitImportBatch){
+    const summary=await this.pendingImport();if(summary?.status==='pending')this.resumeImport().catch(e=>this.status(human(e).message,true));
+   }
   }catch{}finally{this.checking=false;}
  }
 }

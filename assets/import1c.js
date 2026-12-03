@@ -349,6 +349,7 @@
     parsed = parsed.filter((p) => Array.isArray(p.rows));
     const byKey = new Map();
     const stats = new Map();
+    const review = [];
     const statements = parsed.filter((p) => p.info.kind === 'vzaimo' && p.checkedTotal && !p.skipped && !p.info.filtered);
     for (const p of parsed) for (const r of p.rows) {
       const k = keyOf(r);
@@ -372,21 +373,22 @@
       }
       if (l && (l.row.inc == null || l.row.dec == null)) {
         stats.get(l.file)[v ? 'recovered' : 'blank']++;
-        if (!v) continue;
+        if (!v) { review.push({file:l.file.name||'',reason:'missing_amount',row:{...l.row}}); continue; }
       }
-      if (l && !v && statements.some((p) => p.info.from && p.info.from === l.file.info.from &&
-          p.info.to && p.info.to === l.file.info.to && p.scope.titles.includes(l.row.title) &&
-          l.row.at.slice(0, 10) >= p.info.from && l.row.at.slice(0, 10) <= p.info.to)) {
+      const relatedStatements=l&&!v?statements.filter(p=>p.info.from&&p.info.from===l.file.info.from&&p.info.to&&p.info.to===l.file.info.to&&p.scope.titles.includes(l.row.title)):[];
+      if (relatedStatements.some(p=>p.scope.from&&p.scope.to&&l.row.at.slice(0,10)>=p.scope.from&&l.row.at.slice(0,10)<=p.scope.to)) {
         stats.get(l.file).unconfirmed++;
+        review.push({file:l.file.name||'',reason:'not_in_statement',row:{...l.row}});
         continue;
       }
+      if(relatedStatements.length)review.push({file:l.file.name||'',reason:'partial_statement',included:true,row:{...l.row}});
       const row = l && v ? { ...l.row, inc: v.row.inc, dec: v.row.dec, src: 'v' } : (v || l).row;
       const fields = new Set([...(v?.fields || []), ...(l?.fields || [])]);
       const sig = [...fields].sort().join(',');
       if (!groups.has(sig)) groups.set(sig, { fields: [...fields].sort(), rows: [] });
       groups.get(sig).rows.push(row);
     }
-    return { groups: [...groups.values()], stats };
+    return { groups: [...groups.values()], stats, review };
   }
 
   const api = { parse, detect, prepareDocs, merge: (parsed) => prepareDocs(parsed).groups, mergeReports,

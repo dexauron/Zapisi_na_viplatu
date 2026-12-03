@@ -96,15 +96,25 @@ test('Ведомость с проверенным итогом определя
   ]);
   const statement = [
     [period], ['Контрагент', 'Увеличение долга', 'Уменьшение долга'],
-    ['Тест'], [doc('001', '05'), 1, null], ['Итого', 1, null],
+    ['Тест'], [doc('010', '01'), 10, null], [doc('001', '05'), 1, null], [doc('030', '30'), 30, null], ['Итого', 41, null],
   ];
   const report = Doc1C.parse(statement);
   const prepared = Doc1C.prepareDocs([a, report]);
   assert.equal(prepared.stats.get(a).unconfirmed, 1);
-  assert.deepEqual(prepared.groups.flatMap((g) => g.rows).map((r) => r.num), ['001']);
+  assert.deepEqual(prepared.groups.flatMap((g) => g.rows).map((r) => r.num), ['001','010','030']);
   const filtered = Doc1C.parse([['Отбор: Контрагент = Тест'], ...statement]);
-  assert.equal(Doc1C.merge([a, filtered]).flatMap((g) => g.rows).length, 2);
-  assert.throws(() => Doc1C.parse([...statement.slice(0, -1), ['Итого', 2, null]]), /не совпадают/);
+  assert.equal(Doc1C.merge([a, filtered]).flatMap((g) => g.rows).length, 4);
+  assert.throws(() => Doc1C.parse([...statement.slice(0, -1), ['Итого', 42, null]]), /не совпадают/);
+});
+test('Будущая дата в заголовке неполной ведомости не исключает новые накладные последнего дня',()=>{
+ const period='Период: 01.11.2026 - 30.11.2026',a=Doc1C.parse([
+  [period,'Тип объекта: Документ','Имя объекта: '+invoice],[invoice,'Контрагент','Сумма документа'],
+  [doc('000','01'),'Тест',100],[doc('001','02'),'Тест',25],[doc('002','02'),'Тест',30],[doc('003','01'),'Тест',5],
+ ]),report=Doc1C.parse([[period],['Контрагент','Увеличение долга','Уменьшение долга'],['Тест'],[doc('000','01'),100,null],[doc('002','02'),30,null],['Итого',130,null]]);
+ assert.equal(report.checkedTotal,true);assert.equal(report.scope.to,'2026-11-01');
+ const {groups,stats,review}=Doc1C.prepareDocs([a,report]);
+ assert.deepEqual(groups.flatMap(g=>g.rows).map(r=>r.num),['000','001','002']);assert.equal(stats.get(a).unconfirmed,1);
+ assert.ok(review.some(x=>x.row.num==='001'&&x.included&&x.reason==='partial_statement'));
 });
 
 const register = (kind, secondCost, costTotal) => {

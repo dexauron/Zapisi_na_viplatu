@@ -2446,7 +2446,7 @@
       <div id="imp-preview"></div>` });
     const f = api.body, input = f.querySelector('#imp-file'), box = f.querySelector('#imp-preview');
     const pick = f.querySelector('[data-act=pick]');
-    let parsed = [], groups = [], reports = [], docStats = new Map(), running = false;
+    let parsed = [], groups = [], reports = [], review = [], docStats = new Map(), running = false;
     const line = importLine, n = importCount;
     const batchProgress=job=>{const el=f.querySelector('#imp-progress');if(el&&!api.closed){const done=job.operations.slice(0,job.next).reduce((sum,op)=>sum+op.groups.reduce((n,g)=>n+g.rows.length,0),0);el.textContent=`Подтверждено документов: ${n(done)} из ${n(job.rows)}. Можно закрыть окно. После открытия программы загрузка продолжится.`;}};
     async function pendingImport(){
@@ -2475,7 +2475,7 @@
       pick.disabled = true;
       box.innerHTML = '<div class="spinner" style="margin:24px auto"></div><div class="footer-note" role="status"></div>';
       const status = box.querySelector('[role=status]');
-      parsed = []; groups = []; reports = []; docStats = new Map();
+      parsed = []; groups = []; reports = []; review = []; docStats = new Map();
       let filename = '';
       try {
         for (const [index, file] of files.entries()) {
@@ -2489,7 +2489,7 @@
           parsed.push(p); api.setDirty?.(true);
         }
         filename = '';
-        ({ groups, stats: docStats } = window.Doc1C.prepareDocs(parsed.filter((p) => p.rows)));
+        ({ groups, stats: docStats, review } = window.Doc1C.prepareDocs(parsed.filter((p) => p.rows)));
         reports = window.Doc1C.mergeReports(parsed);
       } catch (e) {
         parsed = []; groups = []; reports = [];
@@ -2523,9 +2523,10 @@
           ${stats?.blank ? line('Пропущено без суммы', n(stats.blank)) : ''}</div>
           ${missing.length ? `<div class="footer-note warn">Пустая сумма в строках ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ' и далее' : ''}.</div>` : ''}
           ${p.skipped || missing.length ? '<div class="footer-note">Для этого списка отключена отметка отсутствующих документов как удалённых.</div>' : ''}`;
-      }).join('') + (canImport ? `<div class="footer-note">${n(groups.reduce((sum, g) => sum + g.rows.length, 0))} уникальных документов к загрузке.
+      }).join('') + (review.length?`<details class="footer-note warn" data-import-review><summary>Документы для проверки · ${n(review.length)}</summary><div data-import-review-rows></div><button class="btn plain" data-import-review-more>Показать ещё</button></details>`:'') + (canImport ? `<div class="footer-note">${n(groups.reduce((sum, g) => sum + g.rows.length, 0))} уникальных документов к загрузке.
           При повторной загрузке программа обновит документы и отчёты за тот же период.</div>${groups.length ? '<button class="btn plain" type="button" data-act="diff">Сравнить документы построчно</button><div id="imp-diff"></div>' : ''}<button class="btn blue" type="button" data-act="run">Загрузить после проверки</button>
           <div id="imp-progress" class="footer-note" style="text-align:center"></div>` : balanceButtons());
+      if(review.length){let limit=100;const paintReview=()=>{f.querySelector('[data-import-review-rows]').innerHTML=review.slice(0,limit).map(x=>`<div><b>${E(x.row.title)} ${E(x.row.num)}</b> · ${E(x.row.kontr)} · ${E(A.fmtDate(x.row.at.slice(0,10)))}<br>${x.reason==='missing_amount'?'В файле и ведомости нет суммы. Документ не загружается, сумма не подставляется.':x.reason==='partial_statement'?'Нет в неполной ведомости. Будет загружен с суммой из списка; сверьте проведение в 1С, итог может отличаться от ведомости.':'Нет движения в полной части ведомости за этот день. Проверьте проведение документа в 1С.'}</div>`).join('');f.querySelector('[data-import-review-more]').hidden=review.length<=limit;};paintReview();f.querySelector('[data-import-review-more]').onclick=()=>{limit+=100;paintReview();};}
       f.querySelector('[data-act=pick]').textContent = 'Выбрать другие файлы';
       f.querySelector('[data-act=pick]').className = 'btn plain';
     });

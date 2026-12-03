@@ -61,3 +61,9 @@ test('Старый сохранённый вход восстанавливае�
 test('Сохранённый вход не получает новый срок автоматического выхода',async()=>{
  const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'fixture-profile'}};c.storage.sealSession=async()=>({actor:'fixture-profile',data:'encrypted-fixture'});await SverkaGitClient.Client.prototype.persist.call(c);const s=JSON.parse(localStorage.getItem('fixture'));return s.expiresAt===null&&s.sealed.data==='encrypted-fixture';})()`),true);
 });
+test('Подтверждённая пачка не очищается обновлением экрана до сохранения курсора импорта',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'fixture'}};const request={parts:[],done:0,final:'retained-id',retain:true,operation:{type:'import_docs_batch'}};let saved=0;c.provider={dispatch:async()=>{}};c.wait=async()=>({added:3});const result=await c.finishRequest('key','fingerprint',request,current,async()=>{saved++;});await c.cleanCompleted();return result.added===3&&request.status==='confirmed'&&c.completed.size===0&&saved===1;})()`),true);
+});
+test('Смена учётки во время сохранения плана не возобновляет импорт другой учётной записи',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'old-profile'}};let entered,unblock,resumed=0;const writing=new Promise(r=>entered=r);c.importFlow=async()=>({create:async()=>{entered();await new Promise(r=>unblock=r);}});c.resumeImport=async()=>{resumed++;};const pending=c.importDocuments({});await writing;await c.signOut();current={profile:{id:'new-profile'}};unblock();try{await pending;return false;}catch(e){return e.code==='SESSION_CHANGED'&&resumed===0;}})()`),true);
+});

@@ -189,7 +189,8 @@
         document.removeEventListener('keydown', onKey);
         document.body.style.overflow = '';
         back.classList.remove('open'); el.classList.remove('open');
-        setTimeout(() => { back.remove(); el.remove(); }, instant ? 0 : 320);
+        if(instant){back.remove();el.remove();}
+        else setTimeout(() => { back.remove(); el.remove(); }, 320);
       },
       goBack(fromBrowser = false) {
         if (current !== api) return;

@@ -46,6 +46,8 @@ jobs:
           node tests/ui-live-updates.cjs
           node tests/ui-list-workspace.cjs
           node tests/ui-onec.cjs
+          node tests/ui-documents.cjs
+          node tests/ui-import-batch.cjs
           node tests/ui-session.cjs
       - name: Все подключённые файлы существуют, ключей в коде нет
         run: |

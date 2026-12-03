@@ -41,7 +41,6 @@ class Reader{
    this.current={...previous,generation};
    return {head,revision:this.revision,bootstrap:clone(previous.view.bootstrap),identity:previous.view.identity?clone(previous.view.identity):null};
   }
-  this.tables.clear();this.rawTables.clear();
   const envelope=await this.read('data/v1/views/'+this.profile.id+'.enc',head);
   const view=await this.open(envelope,this.profile.id,envelope?.revision);
   if(generation!==this.generation)throw P.error('VIEW_SUPERSEDED');
@@ -60,25 +59,36 @@ class Reader{
     if(c.audience!==audience||c.path!=='data/v1/views/'+audience+'.enc'||!Number.isSafeInteger(c.revision)||c.revision<1)throw P.error('INVALID_VIEW');
    }
   }
+  // Коммит очереди может не менять личные таблицы. Сохраняем только проверенные
+  // неизменившиеся части; старые версии не накапливаются в памяти вкладки.
+  for(const name of new Set([...this.tables.keys(),...this.rawTables.keys()])){
+   const signature=v=>v?.tables?.[name]?.map(id=>v.chunks[id]);
+   if(P.canonical(signature(previous?.view)||null)!==P.canonical(signature(view)||null)){
+    this.tables.delete(name);this.rawTables.delete(name);
+   }
+  }
+  const kept=new Set(Object.values(view.chunks).filter(c=>!c.empty).map(c=>c.audience+':'+c.revision+':'+c.hash));
+  for(const key of this.parts.keys())if(!kept.has(key))this.parts.delete(key);
   this.current={head,view,generation};return {head,revision:this.revision,bootstrap:clone(view.bootstrap),identity:view.identity?clone(view.identity):null};
  }
  async table(name,{raw=false}={}){
   const current=this.current;if(!current)throw P.error('VIEW_NOT_READY');
   if(!Object.hasOwn(current.view.tables,name))throw P.error('ACCESS_DENIED');
-  if(this.rawTables.has(name))return raw?clone(this.rawTables.get(name)):this.rawTables.get(name).map(JSON.parse);
-  if(this.tables.has(name))return clone(this.tables.get(name));
+  if(raw&&this.rawTables.has(name))return [...this.rawTables.get(name)];
+  if(!raw&&this.tables.has(name))return clone(this.tables.get(name));
   const parts=await Promise.all(current.view.tables[name].map(async id=>{
    const c=current.view.chunks[id];if(c.empty===true)return [];
    const key=c.audience+':'+c.revision+':'+c.hash;
    if(this.parts.has(key))return this.parts.get(key);
    let part=await this.open(await this.read(c.path,current.head),c.audience,c.revision);
    if(!Array.isArray(part)||part.some(v=>typeof v!=='string'))throw P.error('INVALID_VIEW');
-   const rows=part.map(value=>{const row=JSON.parse(value);if(!row||typeof row!=='object'||Array.isArray(row))throw P.error('INVALID_VIEW');return row;});
+   for(const value of part){const row=JSON.parse(value);if(!row||typeof row!=='object'||Array.isArray(row))throw P.error('INVALID_VIEW');}
    this.parts.set(key,part);return part;
   }));
   const rows=parts.flat();
   if(current!==this.current||current.generation!==this.generation)throw P.error('VIEW_SUPERSEDED');
-  this.rawTables.set(name,rows);return raw?clone(rows):rows.map(JSON.parse);
+  this.rawTables.set(name,rows);if(raw)return [...rows];
+  const parsed=rows.map(JSON.parse);this.tables.set(name,parsed);return clone(parsed);
  }
  close(){this.generation++;this.current=null;this.tables.clear();this.rawTables.clear();this.parts.clear();}
 }

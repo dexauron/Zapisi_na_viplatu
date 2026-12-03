@@ -18,14 +18,15 @@
 
 ## Архитектура
 - Фронтенд: статичный HTML/CSS/JS без сборки, `supabase-js` 2.118 в `vendor/`. Хостинг — GitHub Pages.
-- База: Supabase PostgreSQL. Схема — `supabase/migrations/`.
+- Рабочее хранение с 30.11.2026: зашифрованная ветка `github-data`, подписанная очередь GitHub Issues и одноразовый PostgreSQL в GitHub Actions. Подробности и откат — `docs/GITHUB-STORAGE.md`.
+- Схема PostgreSQL — `supabase/migrations/`; прежний Supabase сохранён для восстановления, его Data API отключён.
   - `staff` (роли), `reps`, `rep_access` (токены), `stores`, `orders`, `payouts`, `admins` (email владельца для первого входа).
 - Права — RLS:
   - сотрудник: чтение справочников и заказов, создание и изменение заказов;
   - удаление и изменение справочников — только админ;
   - `payouts` и `rep_access` — только админ.
-- Учётки сотрудников: Edge Function `staff-admin` (`supabase/functions/staff-admin`). Проверяет, что вызывает админ; ключ сервиса только на сервере. Логин `ivan` = email `ivan@staff.zapisi.app` (письма не отправляются).
-- Кабинет ТП: RPC `get_rep_data(token)` от роли `anon`. Токен — 144 бита, передаётся в `#фрагменте` URL.
+- Учётки сотрудников: совместимый клиент GitHub и доверенный обработчик `scripts/github/credentials.cjs` с проверкой роли администратора. Прежняя Edge Function `staff-admin` сохранена для исходного сервера. Логин `ivan` = email `ivan@staff.zapisi.app` (письма не отправляются).
+- Кабинет ТП: личный зашифрованный набор, рассчитанный прежним RPC `get_rep_data(token)` с правами `anon`. Токен — 144 бита, передаётся в `#фрагменте` URL.
 - Деньги: `numeric(12,2)`, суммирование в копейках.
 - Даты/статусы: `delivered_at` ставит триггер; `paid_at` — защищённая команда фактической выдачи администратора. «Просрочен» вычисляется: дата прихода прошла, статус «Ожидается».
 

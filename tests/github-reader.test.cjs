@@ -56,3 +56,12 @@ test('Повторное чтение неизменённого коммита 
  await assert.rejects(f.reader.refresh(),{code:'ACCESS_DENIED'});
  await assert.rejects(f.reader.table('orders'),{code:'VIEW_NOT_READY'});
 });
+test('Новые версии таблицы заменяют данные и не накапливают прежние части в памяти',async()=>{
+ const f=await fixture();await f.reader.refresh();await f.reader.table('orders');
+ for(let revision=2;revision<=5;revision++){
+  const c=f.view.chunks.orders_0;c.revision=revision;c.hash='revision-'+revision;
+  f.files.set(c.path,await S.sealKey([JSON.stringify({id:'fixture',amount:revision+'.01'})],f.profile.readKey,{store:f.config.store,audience:c.audience,revision}));
+  await f.publish(f.view,revision);await f.reader.refresh();
+  assert.equal((await f.reader.table('orders'))[0].amount,revision+'.01');assert.equal(f.reader.parts.size,1);
+ }
+});

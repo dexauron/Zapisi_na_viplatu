@@ -4,7 +4,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 function fixture(){
  const context=vm.createContext({crypto:require('node:crypto').webcrypto,TextEncoder,TextDecoder,Buffer,Event,setTimeout,clearTimeout,console});
  vm.runInContext('window=globalThis;navigator={};dispatchEvent=()=>{};',context);
- for(const file of ['protocol.js','client.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../assets/github',file),'utf8'),context);
+ for(const file of ['protocol.js','provider.js','client.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../assets/github',file),'utf8'),context);
  vm.runInContext(`
  const values=new Map();localStorage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
  const P=SverkaGitProtocol,c=Object.create(SverkaGitClient.Client.prototype);let current=null,release;
@@ -66,4 +66,7 @@ test('Подтверждённая пачка не очищается обнов
 });
 test('Смена учётки во время сохранения плана не возобновляет импорт другой учётной записи',async()=>{
  const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'old-profile'}};let entered,unblock,resumed=0;const writing=new Promise(r=>entered=r);c.importFlow=async()=>({create:async()=>{entered();await new Promise(r=>unblock=r);}});c.resumeImport=async()=>{resumed++;};const pending=c.importDocuments({});await writing;await c.signOut();current={profile:{id:'new-profile'}};unblock();try{await pending;return false;}catch(e){return e.code==='SESSION_CHANGED'&&resumed===0;}})()`),true);
+});
+test('Пустая очередь монитора не перечитывает базу каждые шесть секунд',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'fixture',epoch:1,readKey:'fixture'}};navigator.onLine=true;c.session.store='fixture';c.session.snapshot=async()=>{};let refreshes=0;c.session.refresh=async()=>{refreshes++;};c.provider=new SverkaGitProvider.Provider({session:c.session,createQueue:profile=>({profile,store:'fixture',list:()=>[]})});for(let i=0;i<8;i++)await SverkaGitClient.Client.prototype.monitor.call(c);return refreshes===0;})()`),true);
 });

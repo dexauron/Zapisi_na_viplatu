@@ -49,6 +49,7 @@ jobs:
           node tests/ui-documents.cjs
           node tests/ui-import-batch.cjs
           node tests/ui-session.cjs
+          node tests/ui-design-refresh.cjs
       - name: Все подключённые файлы существуют, ключей в коде нет
         run: |
           for page in index.html app.html list.html; do

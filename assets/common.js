@@ -240,7 +240,7 @@
     document.documentElement.dataset.theme = t;
     try { localStorage.setItem('theme', t); } catch { /* приватный режим */ }
     const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
-    document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#0e1420' : '#eef1f6');
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#0e1420' : '#f5f7fa');
   }
   const getTheme = () => document.documentElement.dataset.theme || 'light';
 

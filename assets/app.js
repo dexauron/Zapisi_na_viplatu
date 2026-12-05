@@ -7,9 +7,9 @@
   const STAFF_DOMAIN = 'staff.zapisi.app', REP_DOMAIN = 'rep.zapisi.app';
 
   const st = {
-    me: null, tab: 'today', back: 'today', cal: null,
+    me: null, tab: 'payouts', back: 'today', cal: null,
     reps: [], stores: [], orders: [], payouts: [], access: [], repUsers: [], staff: [],
-    seg: { today: 'today', orders: 'wait', payouts: 'all', dir: 'reps' }, q: { orders: '', payouts: '', dir: '' },
+    seg: { today: 'today', orders: 'wait', payouts: 'to_pay', dir: 'reps' }, q: { orders: '', payouts: '', dir: '' },
   };
   const isAdmin = () => st.me?.role === 'admin';
 
@@ -248,6 +248,10 @@
 
   // ---------- оболочка ----------
   function renderTabs() {
+    // Закэшированная прежняя HTML-оболочка может ещё не содержать новый блок профиля.
+    const profileName = $('profile-name'), profileRole = $('profile-role');
+    if (profileName) profileName.textContent = st.me?.full_name || 'Мой профиль';
+    if (profileRole) profileRole.textContent = isAdmin() ? 'Администратор' : 'Сотрудник';
     $('tabs').innerHTML = TABS.filter((t) => !t.top && (!t.admin || isAdmin())).map((t) =>
       `<button type="button" data-tab="${t.id}" ${st.tab === t.id ? 'aria-current="page"' : ''} ${t.id === 'dir' ? 'aria-label="Представители"' : ''} class="${st.tab === t.id ? 'on' : ''}">${t.icon}<span>${t.id === 'dir' ? '<span class="tab-long">Представители</span><span class="tab-short" aria-hidden="true">Торговые</span>' : t.label}</span>${t.id === 'today' && badgeCount() ? `<em class="tab-badge">${badgeCount()}</em>` : ''}</button>`).join('');
     const n = badgeCount();
@@ -262,8 +266,9 @@
     if (t === st.tab) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
     A.haptic(); openTab(t);
   });
-  // Три чёрточки справа вверху открывают «Ещё», слева появляется «Назад» на прежнюю вкладку
+  // Профиль открывает «Ещё», слева появляется «Назад» на прежнюю вкладку
   $('nav-more').addEventListener('click', () => { if (st.tab === 'more') return; A.haptic(); st.back = st.tab; openTab('more'); });
+  $('sidebar-profile')?.addEventListener('click', () => $('nav-more').click());
   $('nav-left').addEventListener('click', () => { if (st.tab !== 'more') return; A.haptic(); openTab(st.back || 'today'); });
   A.navScroll($('nav'));
   function createForTab() {
@@ -275,6 +280,7 @@
   function render() {
     const t = TABS.find((x) => x.id === st.tab);
     $('nav-title').textContent = t.label;
+    $('page').dataset.view = st.tab;
     $('nav-more').style.visibility = st.tab === 'more' ? 'hidden' : 'visible';
     $('nav-left').textContent = st.tab === 'more' ? '\u2039 Назад' : '';
     $('nav-left').classList.toggle('hidden', st.tab !== 'more');
@@ -282,13 +288,16 @@
     renderTabs();
   }
   // Каркас вкладки: заголовок, сегменты, поиск; список перерисовывается отдельно, чтобы поиск не терял фокус
+  let workbenchMenuTools = null;
   function frame(title, segs, segKey, searchPh) {
+    workbenchMenuTools = null;
     const createLabel = { orders: 'Новый заказ', payouts: 'Записать выплату', dir: 'Добавить представителя' }[st.tab]
       || (st.tab === 'today' && st.seg.today === 'cal' ? 'Новый заказ' : '');
-    const description = { today: A.fmtDate(A.today()), orders: 'Поставки и ожидаемые визиты', payouts: 'От записи до передачи денег', dir: 'Торговые представители и их компании', sum: 'Документы и взаиморасчёты' }[st.tab];
+    const description = { today: A.fmtDate(A.today()), orders: 'Поставки и ожидаемые визиты', payouts: 'Накладные и передача денег', dir: 'Торговые представители и их компании', sum: 'Документы и взаиморасчёты' }[st.tab];
     $('page').innerHTML = `<div class="view-head"><div><h1 class="large-title">${E(title)}</h1>${description ? `<div class="subtitle">${E(description)}</div>` : ''}</div>
-      ${createLabel ? `<button class="btn blue view-create" type="button" id="view-create"><span aria-hidden="true">＋</span>${E(createLabel)}</button>` : ''}</div>
+      <div class="heading-actions">${createLabel ? `<button class="btn blue view-create" type="button" id="view-create" aria-label="${E(createLabel)}"><span aria-hidden="true">＋</span><span class="create-label">${E(createLabel)}</span></button>` : ''}${segKey === 'payouts' ? '<button class="context-button" id="payout-menu" type="button" aria-label="Действия с выплатами" title="Действия с выплатами">⋯</button>' : ''}</div></div>
       ${segs ? `<div class="segmented" id="seg">${segs.map(([k, l]) => `<button data-k="${k}" class="${st.seg[segKey] === k ? 'on' : ''}">${E(l)}</button>`).join('')}</div>` : ''}
+      ${segKey === 'payouts' ? '<div id="payout-tabs"></div>' : ''}
       ${searchPh ? A.searchBox('q', searchPh) : ''}<div id="body"></div>`;
     if (segs) $('seg').addEventListener('click', (e) => { const k = e.target.closest('button')?.dataset.k; if (k) { st.seg[segKey] = k; render(); } });
     if (searchPh) { $('q').value = st.q[segKey] || ''; $('q').parentElement.querySelector('.clear').classList.toggle('hidden', !$('q').value);
@@ -298,6 +307,7 @@
         st.q[segKey] = next; render.body();
       }); }
     $('view-create')?.addEventListener('click', createForTab);
+    $('payout-menu')?.addEventListener('click', payoutOptions);
     mountWorkbenchViews(segKey); saveWorkbenchPreferences();
   }
   const setBody = (html) => { $('body').innerHTML = html; saveWorkbenchPreferences(); };
@@ -630,52 +640,55 @@
   // =====================================================================
   // ВЫПЛАТЫ (админ)
   // =====================================================================
+  function payoutViewRows() {
+    const q = (st.q.payouts || '').trim(), P = st.per.payouts, today = A.today(), range = A.periodRange(P);
+    const date = p => p.status === 'paid' ? A.isoDay(p.paid_at) || p.payout_date : p.payout_date;
+    return A.rank(q, st.payouts.filter(p => q || !range || (p.status !== 'paid' && p.payout_date < today) || A.inPeriod(P, date(p))), payoutFields);
+  }
+  function payoutOptions() {
+    const matched = payoutViewRows(), open = matched.filter(p => p.status !== 'paid'), paid = matched.filter(p => p.status === 'paid');
+    const rows = matched.filter(p => (st.seg.payouts === 'all' || (st.seg.payouts === 'to_pay' ? p.status !== 'paid' : p.status === st.seg.payouts)) && matchesWorkbenchFilter(p, 'payouts'));
+    const reserved = A.sum(matched.filter(p => p.status === 'reserved').map(p => ({ amount: p.reserved_amount })));
+    const api = A.sheet({ title: 'Выплаты — итоги и фильтры', size: 'medium', body: `
+      <div class="section-h">Итоги периода и поиска</div>
+      ${info([['К выдаче', A.fmtMoney(A.sum(open))], ['В том числе отложено', A.fmtMoney(reserved)], ['Выдано', A.fmtMoney(A.sum(paid))]])}
+      <p class="footer-note">Отложенные деньги входят в сумму, ожидающую выдачи.</p>
+      <div class="section-h">Период</div>${A.periodBar(st.per.payouts)}
+      <button class="btn plain" data-all-payouts>Все статусы</button>
+      <button class="btn plain" id="pay-xls" ${rows.length ? '' : 'disabled'}>Выгрузить в Excel · ${rows.length}</button>` });
+    const refresh = () => { if (st.tab === 'payouts') renderPayoutsBody(); else saveWorkbenchPreferences(); };
+    A.bindPeriod(api.body, () => st.per.payouts, np => { st.per.payouts = np; api.close(); refresh(); withRange(np); });
+    api.body.querySelector('[data-all-payouts]').onclick = () => { st.seg.payouts = 'all'; api.close(); refresh(); };
+    api.body.querySelector('#pay-xls').onclick = () => A.toExcel(`Выплаты ${st.q.payouts?.trim() ? 'поиск' : A.periodLabel(st.per.payouts)}`,
+      ['Дата', 'Поставщик', 'ИП / компания', '№ накладной', 'Сумма', 'Статус', 'Деньги выданы', 'Получил', 'Основание', 'Комментарий', 'Отложено по РКО'],
+      rows.map(p => { const r = repById(p.rep_id); return [p.payout_date, r?.full_name || '', r?.company || '', p.invoice_no || '', Number(p.amount), A.payView(p.status).label, A.isoDay(p.paid_at), A.isoDay(p.received_at), p.basis || '', p.comment || '', Number(p.reserved_amount || 0)]; }),
+      [11, 28, 24, 14, 12, 11, 11, 11, 20, 24, 16]);
+  }
   function renderPayouts() {
     if (!['all', 'to_pay', 'reserved', 'paid'].includes(st.seg.payouts)) st.seg.payouts = 'all';
     frame('Выплаты', null, 'payouts', 'ФИО, ИП, № или сумма');
     render.body = renderPayoutsBody; renderPayoutsBody(); withRange(st.q.payouts?.trim()?A.period('all'):st.per.payouts);
   }
   function renderPayoutsBody() {
-    const seg = st.seg.payouts, t0 = A.today(), q0 = (st.q.payouts || '').trim(), P = st.per.payouts, per = A.periodRange(P);
+    const seg = st.seg.payouts, q0 = (st.q.payouts || '').trim();
     const isPaid = (p) => p.status === 'paid';
-    const dateOf = (p) => isPaid(p) ? A.isoDay(p.paid_at) || p.payout_date : p.payout_date;
-    // Завершённые выплаты — по дате фактической выдачи; старые активные записи видны всегда.
-    const inView = (p) => !!q0 || !per || (!isPaid(p) && p.payout_date < t0) || A.inPeriod(P, dateOf(p));
-    const view = st.payouts.filter(inView);
     // Каждый статус имеет собственный фильтр; резерв остаётся в активных записях по всем датам.
-    const matched = A.rank(q0, view, payoutFields);
+    const matched = payoutViewRows();
     const rows = matched.filter((p) => (seg === 'all' || (seg === 'to_pay' ? !isPaid(p) : p.status === seg)) && matchesWorkbenchFilter(p, 'payouts'));
     const open = matched.filter((p) => !isPaid(p)), reserved = matched.filter((p) => p.status === 'reserved'), paidM = matched.filter(isPaid);
-    let html = (q0 ? searchSummary(matched.length) : A.periodBar(P)) + `<div class="stats payout-stats">
-      <button class="stat ${seg === 'to_pay' ? 'on' : ''}" data-seg="to_pay"><div class="k"><span class="dot" style="background:var(--orange)"></span>Ожидают выдачи · ${open.length}</div>${statV(A.sum(open))}</button>
-      <button class="stat ${seg === 'reserved' ? 'on' : ''}" data-seg="reserved"><div class="k"><span class="dot" style="background:var(--blue)"></span>Деньги отложены · ${reserved.length}</div>${statV(A.sum(reserved.map((p) => ({ amount: p.reserved_amount }))))}</button>
-      <button class="stat ${seg === 'paid' ? 'on' : ''}" data-seg="paid"><div class="k"><span class="dot" style="background:var(--green)"></span>Деньги выданы · ${paidM.length}</div>${statV(A.sum(paidM))}</button></div>
-      <div class="footer-note">Отложенные деньги входят в сумму, ожидающую выдачи.</div>
-      ${seg !== 'all' ? `<button class="chip filter-chip" type="button" data-seg="${seg}">${E(seg === 'to_pay' ? 'Ожидают выдачи' : A.payView(seg).label)} ✕</button>` : ''}`;
-    const t = A.today(), pc = (x, c) => payoutCell(x, undefined, '', c);
-    const ahead = rows.filter((p) => dateOf(p) >= t), late = rows.filter((p) => dateOf(p) < t && !isPaid(p)), done = rows.filter((p) => dateOf(p) < t && isPaid(p));
-    if (q0) html += `<div class="list search-results">${rows.map(p => payoutCell(p)).join('')}</div>`;
-    else {
-      html += dateSections(ahead, dateOf, pc, { pastLabel: false });
-      if (late.length) html += `<div class="past-sep"><span>Ожидают выдачи с прошлых дат · ${A.fmtMoney(A.sum(late))}</span></div>` + dateSections(late, dateOf, pc, { pastLabel: false });
-      html += dateSections(done, dateOf, pc, { pastLabel: 'Выдано раньше' });
-    }
+    $('payout-tabs').innerHTML = `<div class="payout-status-tabs" role="group" aria-label="Статус выплат">${[
+      ['to_pay', 'К выдаче', open.length, A.sum(open)], ['reserved', 'Отложено', reserved.length, A.sum(reserved.map(p => ({ amount: p.reserved_amount })))], ['paid', 'Выдано', paidM.length, A.sum(paidM)]
+    ].map(([key, label, count, amount]) => `<button class="stat ${seg === key ? 'on' : ''}" type="button" data-seg="${key}" aria-pressed="${seg === key}"><span class="k">${label} <span class="status-count">${count}</span></span><span class="v sr-only">${A.fmtMoney(amount)}</span></button>`).join('')}</div>`;
+    let html = q0 ? searchSummary(matched.length) : `<div class="payout-period-note"><span>${E(A.periodLabel(st.per.payouts))}${seg === 'all' ? ' · все статусы' : ''}</span><button class="text-btn" data-payout-options>Итоги и фильтры</button></div>`;
     const q = (st.q.payouts || '').trim();
-    if (!rows.length && !q) html += A.emptyState('Выплат за период нет', 'Выберите другой период или нажмите «+»');
-    if (rows.length) html += `<button class="btn plain" type="button" id="pay-xls">Выгрузить в Excel · ${rows.length}</button>`;
     if (q) html += '<div id="inv-found"></div>';
     setBody(html);
-    A.bindPeriod($('body'), () => st.per.payouts, (np) => { st.per.payouts = np; renderPayoutsBody(); withRange(np); });
+    $('body').querySelector('[data-payout-options]')?.addEventListener('click', payoutOptions);
     if (q) withRange(A.period('all'));
-    $('body').querySelectorAll('[data-seg]').forEach((b) => b.addEventListener('click', () => {
+    $('payout-tabs').querySelectorAll('[data-seg]').forEach((b) => b.addEventListener('click', () => {
       A.haptic(); st.seg.payouts = st.seg.payouts === b.dataset.seg ? 'all' : b.dataset.seg; renderPayoutsBody();
     }));
     bindCells($('body')); mountWorkbenchTable('payouts', rows);
-    $('pay-xls')?.addEventListener('click', () => A.toExcel(`Выплаты ${q ? 'поиск' : A.periodLabel(P)}`,
-      ['Дата', 'Поставщик', 'ИП / компания', '№ накладной', 'Сумма', 'Статус', 'Деньги выданы', 'Получил', 'Основание', 'Комментарий', 'Отложено по РКО'],
-      rows.map((p) => { const r = repById(p.rep_id); return [p.payout_date, r?.full_name || '', r?.company || '', p.invoice_no || '', Number(p.amount),
-        A.payView(p.status).label, A.isoDay(p.paid_at), A.isoDay(p.received_at), p.basis || '', p.comment || '', Number(p.reserved_amount || 0)]; }),
-      [11, 28, 24, 14, 12, 11, 11, 11, 20, 24]));
     if (q) findInvoices(q, rows.length, matched);
   }
   // В текстовом поиске используется тот же подбор поставщика, что во всех списках.
@@ -741,12 +754,13 @@
     const r = repById(p.rep_id), paid = p.status === 'paid';
     if (!warn && p.link_review_required) warn = 'Проверьте накладную';
     if (sub === true || sub === false) { child = sub; sub = undefined; } // вызов из treeList: (x, child)
-    if (sub === undefined) sub = [paid ? 'выдано ' + A.fmtShort(A.isoDay(p.paid_at) || p.payout_date) : A.fmtShort(p.payout_date), payNote(p), child ? '' : r?.company].filter(Boolean).join(' · ');
+    if (sub === undefined) sub = [p.basis, p.status === 'reserved' && Number(p.reserved_amount) > 0 ? 'Отложено ' + A.fmtMoney(p.reserved_amount) : ''].filter(Boolean).join(' · ');
     return `<button class="cell pay ${paid ? 'paid' : ''} ${child ? 'child' : ''}" data-pay="${p.id}">
       ${isAdmin() ? `<span class="tick" data-tick role="checkbox" aria-checked="${paid}" aria-label="${paid ? 'Отменить выдачу' : 'Деньги выданы'}"></span>` : ''}
-      <div class="main"><div class="t"><b>${A.mark(r?.full_name || '—', st.q[st.tab] || '')}</b></div>
+      <div class="main"><div class="t"><b>${A.mark(p.invoice_no ? '№ ' + p.invoice_no : 'Без номера', st.q[st.tab] || '')}</b></div>
+      <div class="pay-supplier">${A.mark(r?.full_name || '—', st.q[st.tab] || '')}${r?.company && !child ? ' · ' + A.mark(r.company, st.q[st.tab] || '') : ''}</div>
       <div class="s">${p._pending ? '<span class="pending">● синхронизируется</span> ' : ''}${A.mark(sub ?? [A.fmtShort(p.payout_date), payNote(p)].filter(Boolean).join(' · '), st.q[st.tab] || '')}${paid && p.received_at ? ' · <span class="got">получил ✓</span>' : ''}${warn ? ` <span class="warn">${E(warn)}</span>` : ''}</div></div>
-      <div class="r"><div class="amt">${A.fmtMoney(p.amount)}</div>${A.pill(A.payView(p.status))}</div></button>`;
+      <div class="r"><div class="amt">${A.fmtMoney(p.amount)}</div>${A.pill(A.payView(p.status))}<div class="pay-date">${paid ? 'Выдано ' : 'Запись '}${E(A.fmtDate(paid ? A.isoDay(p.paid_at) || p.payout_date : p.payout_date))}</div></div></button>`;
   }
   async function togglePaid(id, cell) {
     const p = st.payouts.find((x) => x.id === id); if (!p) return;
@@ -786,18 +800,40 @@
       ${paid ? btn('st_to_pay', 'Отменить выдачу') : btn('st_paid', 'Деньги выданы', 'green')}${p.status !== 'paid' && p.payout_date >= A.today() ? btn('remind', 'Напомнить в календаре') : ''}${!paid ? btn('edit', 'Изменить') + btn('delete', 'Удалить', 'red') : ''}
       ${payoutReviews().some((w) => w.id === id) ? btn('reviewed', 'Прежняя отметка проверена') : ''}
       <div class="section-h"><span>История</span></div><div id="hist"></div>` });
-    api.body.querySelector('.hero')?.insertAdjacentHTML('afterend', A.payoutTimeline(p));
+    api.el.classList.add('payout-detail');
+    const detail = document.createElement('div'), history = document.createElement('div'), documents = document.createElement('div');
+    detail.dataset.payoutPane = 'details'; history.dataset.payoutPane = 'history'; documents.dataset.payoutPane = 'documents';
+    const hero = api.body.querySelector('.hero'), hist = api.body.querySelector('#hist'), extras = api.body.querySelector('.record-extras');
+    // Сведения, вложения и история используют существующие обработчики карточки.
+    for (const node of [...api.body.children]) if (node !== hero && node !== extras) {
+      (node === hist || node === hist?.previousElementSibling ? history : detail).append(node);
+    }
+    history.insertAdjacentHTML('afterbegin', A.payoutTimeline(p));
+    if (extras) documents.append(extras); else documents.innerHTML = '<p class="footer-note">Прикрепление документов доступно в общем хранилище магазина.</p>';
+    const tabs = document.createElement('div'); tabs.className = 'detail-tabs'; tabs.setAttribute('role', 'group'); tabs.setAttribute('aria-label', 'Содержимое выплаты');
+    tabs.innerHTML = [['details','Сведения'],['documents','Документы'],['history','История']].map(([key,label]) => `<button type="button" data-payout-pane-button="${key}" aria-pressed="${key === 'details'}">${label}</button>`).join('');
+    hero.after(tabs, detail, documents, history); documents.hidden = history.hidden = true;
+    tabs.onclick = event => { const key = event.target.closest('[data-payout-pane-button]')?.dataset.payoutPaneButton; if (!key) return; [detail, documents, history].forEach(pane => { pane.hidden = pane.dataset.payoutPane !== key; }); tabs.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.payoutPaneButton === key))); };
     loadHistory({ entity_id: id }, api.body.querySelector('#hist'));
     if (p.doc_id) {
-      sb.from('docs').select('*').eq('id', p.doc_id).maybeSingle().then(({ data: d }) => {
-        if (!d || !api.el.isConnected) return;
-        const box = document.createElement('div');
-        box.innerHTML = `<div class="section-h"><span>Накладная в 1С</span></div>${info([['Накладная', A.docNo({ ...d, kind: 'in' })],
-          ['Дата', A.fmtDate(d.doc_at.slice(0, 10))], ['Сумма', A.fmtMoney(d.inc)],
-          ['В 1С', d.deleted ? 'удалена' : Number(d.open_amount) > 0 ? `не оплачено ${A.fmtMoney(d.open_amount)}` : 'оплачена']])}
-          ${paid && Number(d.open_amount) > 0 && !d.deleted ? '<div class="footer-note warn">Выдача подтверждена вручную. В 1С по накладной остаётся долг.</div>' : ''}`;
-        api.body.querySelector('.section-h').before(box);
-      });
+      const box = document.createElement('div'); detail.prepend(box);
+      const loadDocument = async () => {
+        box.innerHTML = '<p class="footer-note" role="status">Загружаем накладную 1С…</p>';
+        try {
+          const { data: d, error } = await sb.from('docs').select('*').eq('id', p.doc_id).maybeSingle();
+          if (!api.el.isConnected || api.closed) return;
+          if (error) throw error;
+          box.innerHTML = d ? `<div class="section-h"><span>Накладная в 1С</span></div>${info([['Накладная', A.docNo({ ...d, kind: 'in' })],
+            ['Дата в 1С', A.fmtDate(A.isoDay(d.doc_at))], ['Сумма', A.fmtMoney(d.inc)],
+            ['В 1С', d.deleted ? 'удалена' : Number(d.open_amount) > 0 ? `не оплачено ${A.fmtMoney(d.open_amount)}` : 'оплачена']])}
+            ${paid && Number(d.open_amount) > 0 && !d.deleted ? '<div class="footer-note warn">Выдача подтверждена вручную. В 1С по накладной остаётся долг.</div>' : ''}` : '<p class="footer-note">Связанная накладная не найдена. Запись на выплату сохранена.</p>';
+        } catch {
+          if (!api.el.isConnected || api.closed) return;
+          box.innerHTML = '<p class="footer-note" role="status">Не удалось прочитать накладную 1С. Запись на выплату сохранена.</p><button class="btn plain" data-payout-doc-retry>Повторить загрузку накладной</button>';
+          box.querySelector('[data-payout-doc-retry]').onclick = loadDocument;
+        }
+      };
+      loadDocument();
     }
     const map = {
       remind: () => ics(`Выплата: ${repById(p.rep_id)?.full_name || ''}`, p.payout_date, `Выплатить ${A.fmtMoney(p.amount)}${payNote(p) ? ' — ' + payNote(p) : ''}.`),
@@ -1453,12 +1489,12 @@
       $('page').textContent = '';
       for (const pending of pendingDeletes.values()) clearTimeout(pending.timer);
       pendingDeletes.clear();
-      st.tab = 'today';
+      st.tab = 'payouts';
       st.one = { stats: null, rows: null, view: 'reps', flt: 'all', limit: 150, seq: st.one.seq + 1 };
     }
     accountId = owner; st.me = null; queue = []; queueBlocked = false;
     clearTimeout(preferenceTimer); st.workbenchLoaded = false; st.workspace = {}; st.favorites = []; st.scroll = {}; st.workFilter = {}; st.tableMode = {};
-    st.q = { orders: '', payouts: '', dir: '' }; st.seg = { today: 'today', orders: 'wait', payouts: 'all', dir: 'reps' }; st.per = { orders: A.period('week'), payouts: A.period('month'), one: A.period('month'), hist: A.period('week') };
+    st.q = { orders: '', payouts: '', dir: '' }; st.seg = { today: 'today', orders: 'wait', payouts: 'to_pay', dir: 'reps' }; st.per = { orders: A.period('week'), payouts: A.period('month'), one: A.period('month'), hist: A.period('week') };
     if (!owner) return;
     const key = queueKey(owner);
     const saved = readQueue(key);
@@ -2869,7 +2905,7 @@
   }
   async function loadWorkbenchPreferences(){
     if(st.workbenchLoaded)return;st.workbenchLoaded=true;const owner=accountId;
-    st.workFilter={};st.tableMode={orders:innerWidth>=1180,payouts:innerWidth>=1180};st.favorites=[];st.scroll={};
+    st.workFilter={};st.tableMode={orders:innerWidth>=1180,payouts:false};st.favorites=[];st.scroll={};
     try{const value=await A.privateStore.get('workbench');if(owner!==accountId||!value)return;
       for(const key of ['q','seg','per','workFilter','tableMode','scroll'])if(value[key]&&typeof value[key]==='object'&&!Array.isArray(value[key]))st[key]={...st[key],...value[key]};
       st.favorites=Array.isArray(value.favorites)?value.favorites.filter(id=>/^[a-f0-9-]{36}$/i.test(id)):[];
@@ -2890,7 +2926,7 @@
     const apply=value=>{if(value.list)A.lists?.set('app.'+key,value.list);st.workFilter||={};st.workFilter[key]=value.filter||'all';st.q[key]=value.q||'';if(value.seg)st.seg[key]=value.seg;if(value.per)st.per[key]=value.per;render();if(value.per)withRange(value.per);saveWorkbenchPreferences();};
     const common=[{label:'Все записи',value:{filter:'all',seg:'all'}},{label:'Избранные поставщики',value:{filter:'favorites',seg:'all'}}];
     const builtins=key==='dir'?common.map(x=>({...x,value:{...x.value,seg:'reps'}})):[...common,{label:'Просроченные',value:{filter:'late',seg:'all',per:A.period('all')}},...(key==='payouts'?[{label:'Готовлю выплаты',value:{filter:'all',seg:'to_pay',list:{group:'date',sub:'supplier',density:'compact',closed:[],attention:false}}},{label:'Выданы, получение не подтверждено',value:{filter:'unreceived',seg:'paid',per:A.period('all')}},{label:'Проверить связь с накладной',value:{filter:'review',seg:'all',per:A.period('all')}}]:[])];
-    A.savedViews($('body')||$('page'),{key,get,apply,builtins});
+    workbenchMenuTools = A.savedViews($('body')||$('page'),{key,get,apply,builtins});
   }
   function mountWorkbenchTable(key,rows){
     const columns=[{key:'rep',label:'Поставщик',required:true,value:r=>repLabel(repById(r.rep_id))},{key:'date',label:key==='payouts'?'Дата выплаты':'Ожидается',value:r=>key==='payouts'?r.payout_date:r.expected_date||r.order_date,format:A.fmtDate},{key:'number',label:'№ документа',value:r=>r.invoice_no||r.order_no||'—'},{key:'amount',label:'Сумма',required:true,money:true,value:r=>A.toCents(r.amount),format:v=>A.fmtMoney(v/100)},{key:'status',label:'Состояние',value:r=>key==='payouts'?A.payView(r.status).label:A.orderView({status:r.status,expected:r.expected_date}).label},{key:'comment',label:'Комментарий',value:r=>r.comment||''}];
@@ -2899,7 +2935,9 @@
     old.forEach(el=>{if(el.previousElementSibling?.classList.contains('section-h'))el.previousElementSibling.remove();el.remove();});
     body.querySelectorAll('.past-sep').forEach(el=>el.hidden=true);
     const host=document.createElement('div');body.append(host);
+    const menuTools=workbenchMenuTools;
     A.lists.mount(host,{key:'app.'+key,rows,query:st.q[key]||'',moneyLabels:key==='payouts'?{debt:'К выдаче'}:{},group:key==='payouts'?'date':'supplier',columns:st.tableMode?.[key]?columns:null,
+      menuTools,compactSummary:key==='payouts',
       meta:r=>{const rep=repById(r.rep_id),date=key==='payouts'?r.payout_date:r.expected_date||r.order_date,paid=key==='payouts'&&r.status==='paid';return {id:r.id,supplierId:r.rep_id,representativeId:r.rep_id,supplier:repLabel(rep),representative:rep?.full_name,company:rep?.company,date,month:date?.slice(0,7),number:r.invoice_no||r.order_no||'',amount:r.amount,status:key==='payouts'?A.payView(r.status).label:ordView(r).label,attention:!!r.link_review_required||!paid&&date<A.today(),...(key==='payouts'?{debt:paid?0:A.toCents(r.amount),reserved:A.toCents(r.reserved_amount),paid:paid?A.toCents(r.amount):0}:{})};},
       renderRow:key==='payouts'?r=>payoutCell(r,false):r=>orderCell(r,false),onPaint:bindCells,
       open:key==='payouts'?payoutDetail:orderDetail,registry:key==='payouts'?preparationRegistry:null});

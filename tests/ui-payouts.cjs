@@ -91,7 +91,7 @@ if (require.main === module) (async () => {
       click('#tabs [data-tab=payouts]');
       ok(doc.querySelector('[data-seg=to_pay].stat .v').textContent.includes('200,00'),'Ожидающая сумма включает незарезервированную часть');
       ok(doc.querySelector('[data-seg=reserved].stat .v').textContent.includes('100,00'),'В конвертах учитывается только сумма РКО');
-      ok(doc.querySelector('[data-seg=reserved].stat').textContent.includes('Деньги отложены'), 'Резерв имеет нужное название');
+      ok(doc.querySelector('[data-seg=reserved].stat').textContent.includes('Отложено'), 'Резерв имеет нужное название');
       click('[data-seg=reserved].stat');
       ok(doc.querySelectorAll('[data-pay]').length===1,'Отдельный фильтр резерва');
       ok(doc.querySelector('[data-pay]').textContent.includes('RES-1'),'Старая запись видна вне текущего месяца');
@@ -100,7 +100,7 @@ if (require.main === module) (async () => {
       await new Promise(r=>setImmediate(r));
       state.accept=true;
       click('[data-pay] [data-tick]');click('[data-pay] [data-tick]');
-      await until(()=>doc.querySelector('[data-seg=paid].stat').textContent.includes('Деньги выданы · 2'));
+      await until(()=>doc.querySelector('[data-seg=paid].stat').querySelector('.status-count').textContent==='2');
       ok(state.calls===1,'Двойное нажатие отправляет одну команду');
       click('[data-seg=paid].stat');click('[data-pay="'+ids[0]+'"]');
       ok(doc.querySelector('.sheet').textContent.includes('Деньги выданы'),'Карточка подтверждённой выдачи');

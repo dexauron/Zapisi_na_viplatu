@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-title" content="Сверка">
   <meta name="application-name" content="Сверка">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="theme-color" content="#eef1f6">
+  <meta name="theme-color" content="#f5f7fa">
   <script>try{document.documentElement.dataset.theme=localStorage.getItem('theme')||'light'}catch(e){document.documentElement.dataset.theme='light'}</script>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="assets/icon-180.png">
@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="assets/styles.css">
 </head>
 <body>
+<a class="skip-link" href="#page">К содержимому</a>
 <!-- Вход -->
 <form class="login hidden" id="login" autocomplete="on">
   <img class="logo" src="assets/icon.svg" alt="">
@@ -37,10 +38,10 @@
 <header class="nav hidden" id="nav"><div class="nav-inner">
   <button class="nav-btn" id="nav-left"></button><div class="nav-title" id="nav-title"></div>
   <div class="nav-right">
-    <button class="nav-btn menu" id="nav-more" aria-label="Ещё"><svg viewBox="0 0 24 24"><path d="M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z"/></svg></button>
+    <button class="nav-btn menu" id="nav-more" aria-label="Настройки и профиль" title="Настройки и профиль"><svg viewBox="0 0 24 24"><path d="M12 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8Zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4ZM4 20c0-4 3.6-6 8-6s8 2 8 6v1H4v-1Zm2.2-1h11.6c-.6-1.9-3-3-5.8-3s-5.2 1.1-5.8 3Z"/></svg></button>
   </div></div></header>
-<main class="page hidden" id="page"></main>
-<nav class="tabbar hidden" id="tabbar"><div class="tabbar-inner" id="tabs"></div></nav>
+<main class="page hidden" id="page" tabindex="-1"></main>
+<nav class="tabbar hidden" id="tabbar" aria-label="Разделы приложения"><div class="sidebar-brand"><img src="assets/icon.svg" alt=""><div><strong>Сверка</strong><small>Заказы и выплаты</small></div></div><div class="tabbar-inner" id="tabs"></div><button class="sidebar-profile" id="sidebar-profile" type="button"><strong id="profile-name"></strong><small id="profile-role"></small></button></nav>
 <div class="spinner" id="boot"></div>
 <div class="login" id="boot-error" hidden>
   <h1>Не удалось загрузить «Сверку»</h1>

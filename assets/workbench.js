@@ -22,11 +22,10 @@
   A.savedViews = function (host, { key, get, apply, builtins = [] }) {
     const bar = document.createElement('div'); bar.className = 'work-toolbar'; if(host.id==='body')host.before(bar);else host.append(bar); let views = [];
     const paint = () => {
-      bar.innerHTML = `<button class="chip" data-filter>Фильтры и подборки</button>${key!=='dir' ? `<button class="chip" data-mode>${state().tableMode?.[key] ? 'Показать списком' : 'Показать таблицей'}</button>` : ''}${views.slice(0, 4).map(v => `<button class="chip" data-view="${E(v.id)}">${E(v.name)}</button>`).join('')}`;
+      bar.innerHTML = `<button class="text-btn" data-filter>Подборки</button>${key!=='dir' ? `<button class="text-btn" data-mode aria-label="${state().tableMode?.[key] ? 'Показать списком' : 'Показать таблицей'}">${state().tableMode?.[key] ? 'Список' : 'Таблица'}</button>` : ''}`;
     };
     bar.addEventListener('click', e => {
       if (e.target.closest('[data-mode]')) { A.workbench.toggleTable(key); return; }
-      const id = e.target.closest('[data-view]')?.dataset.view; if (id) { const view = views.find(v => v.id === id); if (view) apply(view.value); return; }
       if (!e.target.closest('[data-filter]')) return;
       const api = A.sheet({ title: 'Фильтры и подборки', size: 'medium', presentation: 'choice', body: `<div class="list">${builtins.map((b, i) => `<button class="cell" data-builtin="${i}">${E(b.label)}</button>`).join('')}</div><div class="section-h">Сохранённые подборки</div><div data-views></div><label class="field"><span>Название</span><input name="view-name" maxlength="60" placeholder="Например: Выплаты этой недели"></label><button class="btn blue" data-save-view>Сохранить текущую подборку</button>` });
       const draw = () => { api.body.querySelector('[data-views]').innerHTML = views.map(v => `<div class="saved-view"><button class="cell" data-use-view="${E(v.id)}">${E(v.name)}</button><button class="text-btn" data-remove-view="${E(v.id)}" aria-label="Удалить подборку ${E(v.name)}">Удалить</button></div>`).join('') || '<p class="footer-note">Выберите период и поиск, затем сохраните подборку для быстрого доступа.</p>'; }; draw();
@@ -39,6 +38,7 @@
       });
     });
     paint(); A.privateStore.get('views:' + key).then(items => { if (!bar.isConnected) return; views = Array.isArray(items) ? items : []; paint(); }).catch(() => {});
+    return bar;
   };
 
   A.mountWorkTable = function (body, { key, rows, columns, open, registry }) {
@@ -46,7 +46,7 @@
     for (const list of old) { list.hidden = true; if (list.previousElementSibling?.classList.contains('section-h')) list.previousElementSibling.hidden = true; }
     body.querySelectorAll('.past-sep').forEach(el => el.hidden = true);
     const container = document.createElement('div'); container.className = 'work-table-wrap'; const before = old[0]?.previousElementSibling; if (before) before.before(container); else body.append(container);
-    let selected = new Set(), sort = columns.find(c => c.key === 'date')?.key || columns[0].key, ascending = true, page = 0, visible = columns.map(c => c.key);
+    let selected = new Set(), sort = columns.find(c => c.key === 'date')?.key || columns[0].key, ascending = true, page = 0, visible = columns.map(c => c.key), columnsTouched = false;
     const paint = () => {
       const cols = columns.filter(c => visible.includes(c.key)), sorted = [...rows].sort((a, b) => { const c = columns.find(c => c.key === sort), x = c.value(a), y = c.value(b); const n = typeof x === 'number' && typeof y === 'number' ? x - y : String(x ?? '').localeCompare(String(y ?? ''), 'ru'); return ascending ? n : -n; });
       const subset = sorted.slice(page * 100, (page + 1) * 100), picked = rows.filter(r => selected.has(r.id));
@@ -54,8 +54,8 @@
     };
     const exportPicked = () => { const picked = rows.filter(r => selected.has(r.id)); A.toExcel('Выбранные записи', columns.map(c => c.label), picked.map(row => columns.map(c => c.money ? c.value(row) / 100 : c.format ? c.format(c.value(row)) : c.value(row)))); };
     container.addEventListener('click', e => { const sortBy = e.target.closest('[data-sort]')?.dataset.sort; if (sortBy) { ascending = sort === sortBy ? !ascending : true; sort = sortBy; paint(); } const id = e.target.closest('[data-open]')?.dataset.open; if (id) open(id); if (e.target.closest('[data-prev]')) { page--; paint(); } if (e.target.closest('[data-next]')) { page++; paint(); } if (e.target.closest('[data-clear]')) { selected.clear(); paint(); } if (e.target.closest('[data-export]')) exportPicked(); if (e.target.closest('[data-registry]')) registry(rows.filter(r => selected.has(r.id))); });
-    container.addEventListener('change', e => { if (e.target.matches('[data-select]')) { e.target.checked ? selected.add(e.target.dataset.select) : selected.delete(e.target.dataset.select); paint(); } if (e.target.matches('[data-select-page]')) { const sorted = [...rows].sort((a, b) => { const c = columns.find(c => c.key === sort), x = c.value(a), y = c.value(b), n = typeof x === 'number' && typeof y === 'number' ? x - y : String(x ?? '').localeCompare(String(y ?? ''), 'ru'); return ascending ? n : -n; }); sorted.slice(page * 100, (page + 1) * 100).forEach(row => e.target.checked ? selected.add(row.id) : selected.delete(row.id)); paint(); } if (e.target.matches('[data-column]')) { visible = e.target.checked ? [...new Set([...visible, e.target.dataset.column])] : visible.filter(k => k !== e.target.dataset.column); A.privateStore.set('columns:' + key, visible).catch(() => {}); paint(); } });
-    paint(); A.privateStore.get('columns:' + key).then(value => { if (!container.isConnected || !Array.isArray(value)) return; visible = columns.filter(c => c.required || value.includes(c.key)).map(c => c.key); paint(); }).catch(() => {});
+    container.addEventListener('change', e => { if (e.target.matches('[data-select]')) { e.target.checked ? selected.add(e.target.dataset.select) : selected.delete(e.target.dataset.select); paint(); } if (e.target.matches('[data-select-page]')) { const sorted = [...rows].sort((a, b) => { const c = columns.find(c => c.key === sort), x = c.value(a), y = c.value(b), n = typeof x === 'number' && typeof y === 'number' ? x - y : String(x ?? '').localeCompare(String(y ?? ''), 'ru'); return ascending ? n : -n; }); sorted.slice(page * 100, (page + 1) * 100).forEach(row => e.target.checked ? selected.add(row.id) : selected.delete(row.id)); paint(); } if (e.target.matches('[data-column]')) { columnsTouched = true; visible = e.target.checked ? [...new Set([...visible, e.target.dataset.column])] : visible.filter(k => k !== e.target.dataset.column); A.privateStore.set('columns:' + key, visible).catch(() => {}); paint(); } });
+    paint(); A.privateStore.get('columns:' + key).then(value => { if (!container.isConnected || columnsTouched || !Array.isArray(value)) return; visible = columns.filter(c => c.required || value.includes(c.key)).map(c => c.key); paint(); }).catch(() => {});
   };
 
   A.recordExtras = function (api, record) {

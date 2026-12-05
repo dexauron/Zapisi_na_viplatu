@@ -52,7 +52,7 @@ class Client{
   this.config=config;this.store=config.GITHUB_STORE;this.anon=anon;
   this.storage=new root.SverkaGitStorage.Storage(this.store);
   this.transport=new root.SverkaGitTransport.Transport({repo:config.GITHUB_REPO,store:this.store,cache:this.storage});
-  this.session=new root.SverkaGitSession.Session({store:this.store,head:()=>this.transport.head(),read:(p,h)=>this.transport.read(p,h),lifetimeMs:null});
+  this.session=new root.SverkaGitSession.Session({store:this.store,head:()=>this.transport.head(),read:(p,h)=>this.transport.read(p,h),cache:this.storage,lifetimeMs:null});
   this.provider=new root.SverkaGitProvider.Provider({session:this.session,createQueue:profile=>new root.SverkaGitQueue.Queue({store:this.store,profile,brokerPublicKey:this.brokerPublicKey,storage:localStorage,send:e=>this.transport.send(e),readReceipt:async audience=>this.transport.read('data/v1/receipts/'+audience+'.enc',await this.transport.head(),{optional:true})})});
   this.waits=new Map();this.activeWork=new Map();this.completed=new Map();this.pendingRequests=new Map();this.generation=0;this.resuming=null;this.checking=false;
   const oldRef=String(config.SUPABASE_URL||'').replace(/^https:\/\//,'').split('.')[0];
@@ -195,7 +195,7 @@ class Client{
   const generation=this.generation,current=await this.ensure();this.checkAuth(generation,current);
   const docs=await this.session.table('docs');this.checkAuth(generation,current);return docs;
  }
- async queue(){const {current,queue}=await this.provider.binding();return {current,queue};}
+ async queue({refresh=true}={}){const {current,queue}=await this.provider.binding({refresh});return {current,queue};}
  status(message,error=false){
   if(!message&&this.config.GITHUB_PREVIEW)message='Проверка переноса · просмотр данных, сохранение пока отключено';
   let bar=document.getElementById('github-status');if(!bar){bar=document.createElement('div');bar.id='github-status';bar.className='github-status';bar.setAttribute('role','status');document.body.append(bar);}
@@ -373,7 +373,9 @@ class Client{
   if(this.checking||this.activeWork.size||!this.session.info()||!navigator.onLine)return;
   this.checking=true;
   try{
-   const generation=this.generation,current=this.session.current,{queue}=await this.queue();
+   // Просмотр локальной очереди не требует перечитывать общую базу. Перед
+   // отправкой Provider всё равно заново проверит актуальные права.
+   const generation=this.generation,current=this.session.current,{queue}=await this.queue({refresh:false});
    const prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
    for(let i=0;i<localStorage.length;i++){
     const key=localStorage.key(i);if(!key?.startsWith(prefix)||this.activeWork.has(key))continue;

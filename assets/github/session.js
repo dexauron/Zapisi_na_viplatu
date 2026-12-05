@@ -10,7 +10,7 @@ const Reader=(node?require('./reader.js'):root.SverkaGitReader).Reader;
 const clone=x=>JSON.parse(JSON.stringify(x));
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 function isTemporaryReadError(error){
- return ['AbortError','TimeoutError','NetworkError'].includes(error?.name)||/^GITHUB_(401|403|408|429|5\d\d)$/.test(error?.code||'')||
+ return error?.code==='READ_UNAVAILABLE'||['AbortError','TimeoutError','NetworkError'].includes(error?.name)||/^GITHUB_(401|403|408|429|5\d\d)$/.test(error?.code||'')||
   !error?.code&&/Failed to fetch|Load failed|network|fetch failed|aborted|timed?\s?out/i.test(error?.message||'');
 }
 function identity(view){
@@ -28,9 +28,9 @@ async function loginPath(store,login){
  return 'data/v1/access/'+hash.replaceAll('+','-').replaceAll('/','_').replaceAll('=','')+'.enc';
 }
 class Session{
- constructor({store,head,read,now=()=>Date.now(),lifetimeMs=15*60*1000}){
+ constructor({store,head,read,cache,now=()=>Date.now(),lifetimeMs=15*60*1000}){
   if(!/^[a-zA-Z0-9_-]{1,80}$/.test(store||'')||typeof head!=='function'||typeof read!=='function'||lifetimeMs!==null&&(!Number.isSafeInteger(lifetimeMs)||lifetimeMs<60000||lifetimeMs>30*60*1000))throw P.error('INVALID_SESSION_CONFIG');
-  this.store=store;this.head=head;this.read=read;this.now=now;this.lifetimeMs=lifetimeMs;
+  this.store=store;this.head=head;this.read=read;this.cache=cache;this.now=now;this.lifetimeMs=lifetimeMs;
   this.current=null;this.generation=0;this.listeners=new Set();
  }
  onChange(listener){if(typeof listener!=='function')throw P.error('INVALID_SESSION_CONFIG');this.listeners.add(listener);return ()=>this.listeners.delete(listener);}
@@ -48,7 +48,7 @@ class Session{
    const profile=await unlock(envelope,password,{store:this.store,actor:envelope?.audience??envelope?.actor,epoch:envelope?.revision??envelope?.epoch});
    if(generation!==this.generation)throw P.error('SESSION_CHANGED');
    // Пакет и начальный набор читаются из одного принятого коммита.
-   reader=new Reader({store:this.store,profile,head:async()=>head,read:this.read});
+   reader=new Reader({store:this.store,profile,head:async()=>head,read:this.read,cache:this.cache});
    const view=await reader.refresh();reader.head=this.head;
    if(generation!==this.generation)throw P.error('SESSION_CHANGED');
    if(!view.bootstrap)throw P.error('ACCESS_DENIED');
@@ -60,7 +60,7 @@ class Session{
  async resume(profile,{head=null}={}){
   this.signOut();const generation=this.generation;
   const pinned=head||await this.head();
-  const reader=new Reader({store:this.store,profile,head:async()=>pinned,read:this.read});
+  const reader=new Reader({store:this.store,profile,head:async()=>pinned,read:this.read,cache:this.cache});
   try{
    const view=await reader.refresh();reader.head=this.head;
    if(generation!==this.generation)throw P.error('SESSION_CHANGED');

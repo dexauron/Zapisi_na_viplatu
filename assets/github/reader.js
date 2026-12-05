@@ -6,9 +6,9 @@ const P=typeof module==='object'&&module.exports?require('./protocol.js'):root.S
 const FORMAT='sverka.github.key.v1',SHA=/^[a-f0-9]{40}$/;
 const clone=value=>JSON.parse(JSON.stringify(value));
 class Reader{
- constructor({store,profile,head,read}){
+ constructor({store,profile,head,read,cache}){
   if(!/^[a-zA-Z0-9_-]{1,80}$/.test(store||'')||!/^[a-f0-9-]{36}$/i.test(profile?.id||'')||!Number.isSafeInteger(profile.epoch)||profile.epoch<1||typeof head!=='function'||typeof read!=='function')throw P.error('INVALID_READER_CONFIG');
-  if(P.un64(profile.readKey,32).length!==32)throw P.error('INVALID_READER_CONFIG');this.store=store;this.profile={...profile};this.head=head;this.read=read;
+  if(P.un64(profile.readKey,32).length!==32)throw P.error('INVALID_READER_CONFIG');this.store=store;this.profile={...profile};this.head=head;this.read=read;this.cache=cache;
   this.current=null;this.revision=0;this.tables=new Map();this.rawTables=new Map();this.parts=new Map();this.generation=0;
  }
  async open(envelope,audience,revision){
@@ -80,9 +80,24 @@ class Reader{
    const c=current.view.chunks[id];if(c.empty===true)return [];
    const key=c.audience+':'+c.revision+':'+c.hash;
    if(this.parts.has(key))return this.parts.get(key);
-   let part=await this.open(await this.read(c.path,current.head),c.audience,c.revision);
-   if(!Array.isArray(part)||part.some(v=>typeof v!=='string'))throw P.error('INVALID_VIEW');
-   for(const value of part){const row=JSON.parse(value);if(!row||typeof row!=='object'||Array.isArray(row))throw P.error('INVALID_VIEW');}
+   const check=()=>{if(current!==this.current||current.generation!==this.generation)throw P.error('VIEW_SUPERSEDED');};
+   const decode=async envelope=>{
+    const part=await this.open(envelope,c.audience,c.revision);
+    if(!Array.isArray(part)||part.some(v=>typeof v!=='string'))throw P.error('INVALID_VIEW');
+    for(const value of part){const row=JSON.parse(value);if(!row||typeof row!=='object'||Array.isArray(row))throw P.error('INVALID_VIEW');}
+    return part;
+   };
+   // Как подпись части и поколение ключа в каталоге: технический SHA всей
+   // ветки не инвалидирует неизменённый шифротекст. На часть — одна копия.
+   const cacheKey='part:'+this.store+':'+this.profile.id+':'+this.profile.epoch+':'+id;
+   let part,cached;try{cached=await this.cache?.get('ciphertext',cacheKey);}catch{}
+   check();
+   if(cached?.revision===c.revision&&cached.hash===c.hash)try{part=await decode(cached.envelope);}catch{}
+   if(!part){
+    const envelope=await this.read(c.path,current.head);part=await decode(envelope);check();
+    try{await this.cache?.put('ciphertext',cacheKey,{revision:c.revision,hash:c.hash,envelope});}catch{}
+   }
+   check();
    this.parts.set(key,part);return part;
   }));
   const rows=parts.flat();

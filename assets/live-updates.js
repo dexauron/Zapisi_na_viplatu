@@ -12,7 +12,10 @@ class Watcher{
   this.busy=true;
   try{
    if(!force&&(this.now()<this.retryAt||!this.pending&&this.now()<this.next))return false;
-   const interval=this.client?.transport?(this.client.transport.token?20000:90000):60000;
+   // Во время ввода, открытой формы или импорта не опрашиваем GitHub зря.
+   // После закрытия формы отложенное обновление по-прежнему будет применено.
+   if(!force&&this.blocked())return false;
+   const interval=this.client?.transport?(this.client.transport.token&&!(this.client.transport.publicReadUntil>this.now())?20000:90000):60000;
    this.next=this.now()+interval;
    const head=this.client?.transport?await this.client.transport.head():String(this.now());
    if(this.stopped||owner!==this.scope())return false;

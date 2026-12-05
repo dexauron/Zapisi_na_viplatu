@@ -118,7 +118,14 @@
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('network timeout')), ms); });
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
   }
-  async function boot() {
+  let bootWork = null;
+  function boot() {
+    if (bootWork) return bootWork;
+    const work = bootSession(); bootWork = work;
+    work.finally(() => { if (bootWork === work) bootWork = null; }).catch(() => {});
+    return work;
+  }
+  async function bootSession() {
     $('boot-error').hidden = true;
     $('boot').classList.remove('hidden');
     const remembered = storedAccount();
@@ -182,7 +189,7 @@
     $('login').classList.add('hidden');
     const box = $('boot-error');
     box.querySelector('h1').textContent = 'Вход сохранён';
-    box.querySelector('p').textContent = 'Не удалось восстановить связь. Подключитесь к интернету и повторите загрузку.';
+    box.querySelector('p').textContent = 'Не удалось восстановить связь. Программа повторит загрузку автоматически, вход сохранён.';
     box.hidden = false;
   }
 
@@ -204,6 +211,9 @@
       if (isNetErr(r.error)) {
         if (cacheLoad()) { st.cacheStale = true; applyQueue(); offlineBar(); return true; }
         if (!st.me) { showRememberedConnectionError(); return false; }
+        // Уже показанные данные остаются доступными и без записанного кэша.
+        // Временный HTTP 401 GitHub не означает отзыв учётной записи магазина.
+        st.cacheStale = true; offlineBar(); return true;
       }
       if (r.status === 401 || ['PGRST301', 'PGRST302', 'PGRST303'].includes(r.error.code)) { await signOutClean('Сессия истекла — войдите снова'); return false; }
       if (!st.me) {
@@ -2838,8 +2848,13 @@
     } finally { refreshing = false; }
   }
   const updates = A.watchUpdates({client:sb,scope:()=>accountId,
-    blocked:()=>!st.me||refreshing||!!document.querySelector('.sheet')||!!document.activeElement?.matches('input, textarea, select')||queue.length>0||sb.activeWork?.size>0,
-    read:async()=>null,apply:()=>refresh(true,false,true)});
+    blocked:()=>!!bootWork||refreshing||!!document.querySelector('.sheet')||!!document.activeElement?.matches('input, textarea, select')||!!st.me&&(queue.length>0||sb.activeWork?.size>0),
+    read:async()=>null,apply:async()=>{
+      // Как в каталоге: не ждём события online, если Wi-Fi есть, но первый
+      // ответ хранилища оборвался. Наблюдатель сам повторяет сохранённый вход.
+      if (!st.me) { await boot(); return !!st.me && !st.cacheStale; }
+      return refresh(true,false,true);
+    }});
 
 
 

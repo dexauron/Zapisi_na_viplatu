@@ -5,11 +5,29 @@ const P=root.SverkaGitProtocol;
 class Transport{
  constructor({repo,store,cache}){
   if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo||''))throw P.error('INVALID_REPOSITORY');
-  this.repo=repo;this.store=store;this.cache=cache;this.token=null;this.latest=null;this.headWork=null;this.reads=new Map();
+  this.repo=repo;this.store=store;this.cache=cache;this.token=null;this.latest=null;this.headWork=null;this.reads=new Map();this.publicReadUntil=0;this.activeReads=0;this.readQueue=[];
+ }
+ async withReadSlot(run){
+  // Как в каталоге: общая очередь частей, чтобы несколько таблиц не создавали
+  // десятки одновременных загрузок. Слот занят до конца чтения тела ответа.
+  if(this.activeReads>=4)await new Promise(resolve=>this.readQueue.push(resolve));else this.activeReads++;
+  try{return await run();}finally{const next=this.readQueue.shift();if(next)next();else this.activeReads--;}
+ }
+ async fetchApi(path,{method='GET',body,accept='application/vnd.github+json',cache='no-store',timeout=30000}={}){
+  const request=token=>fetch('https://api.github.com/repos/'+this.repo+path,{method,redirect:'error',cache,signal:AbortSignal.timeout(timeout),headers:{Accept:accept,'X-GitHub-Api-Version':'2022-11-28',...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const token=method==='GET'&&Date.now()<this.publicReadUntil?null:this.token;
+  let response=await request(token);
+  // Шифротекст публичный: отказ служебного доступа не должен обрывать чтение.
+  // POST никогда не повторяется без токена; результат записи проверяется квитанцией.
+  if(method==='GET'&&token&&[401,403,429].includes(response.status)){
+   await response.body?.cancel().catch(()=>{});this.publicReadUntil=Date.now()+60000;response=await request(null);
+  }
+  return response;
  }
  async api(path,method='GET',body){
-  const response=await fetch('https://api.github.com/repos/'+this.repo+path,{method,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000),headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(this.token?{Authorization:'Bearer '+this.token}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
-  if(!response.ok)throw Object.assign(P.error('GITHUB_'+response.status),{status:response.status});return response.json();
+  const response=await this.fetchApi(path,{method,body});
+  if(!response.ok)throw Object.assign(P.error('GITHUB_'+response.status),{status:response.status});
+  try{return await response.json();}catch(e){if(method==='GET'&&e.name==='SyntaxError')throw P.error('READ_UNAVAILABLE');throw e;}
  }
  async head(){
   if(this.latest&&Date.now()-this.latest.at<15000)return this.latest.sha;
@@ -24,20 +42,27 @@ class Transport{
   const work=(async()=>{
    let cached;try{cached=await this.cache?.get('ciphertext',id);}catch{}
    if(cached)return cached;
-   let response;
+   return this.withReadSlot(async()=>{
+   const decode=async response=>{
+    if(response.status===404&&optional)return null;
+    if(!response.ok)throw Object.assign(P.error('GITHUB_'+response.status),{status:response.status});
+    if(Number(response.headers.get('content-length'))>64*1024*1024)throw P.error('STATE_TOO_LARGE');
+    const text=await response.text();if(text.length>64*1024*1024)throw P.error('STATE_TOO_LARGE');
+    try{return JSON.parse(text);}catch{throw P.error('READ_UNAVAILABLE');}
+   };
+   let value;
    try{
-    response=await fetch('https://raw.githubusercontent.com/'+this.repo+'/'+head+'/'+path,{redirect:'error',cache:'force-cache',signal:AbortSignal.timeout(12000)});
-    if(!response.ok&&response.status!==404)throw P.error('RAW_UNAVAILABLE');
-   }catch{
+    const response=await fetch('https://raw.githubusercontent.com/'+this.repo+'/'+head+'/'+path,{redirect:'error',cache:'force-cache',signal:AbortSignal.timeout(12000)});
+    // Резервный маршрут нужен и при обрыве тела после успешных HTTP-заголовков.
+    value=await decode(response);
+   }catch(e){
+    if(['STATE_TOO_LARGE','GITHUB_404'].includes(e.code))throw e;
     // Тот же зафиксированный коммит; ключ авторизации передаётся только api.github.com.
-    response=await fetch('https://api.github.com/repos/'+this.repo+'/contents/'+path+'?ref='+head,{redirect:'error',cache:'force-cache',signal:AbortSignal.timeout(15000),headers:{Accept:'application/vnd.github.raw+json',...(this.token?{Authorization:'Bearer '+this.token}:{})}});
+    value=await decode(await this.fetchApi('/contents/'+path+'?ref='+head,{accept:'application/vnd.github.raw+json',cache:'force-cache',timeout:15000}));
    }
-   if(response.status===404&&optional)return null;
-   if(!response.ok)throw Object.assign(P.error('GITHUB_'+response.status),{status:response.status});
-   if(Number(response.headers.get('content-length'))>64*1024*1024)throw P.error('STATE_TOO_LARGE');
-   const text=await response.text();if(text.length>64*1024*1024)throw P.error('STATE_TOO_LARGE');
-   const value=JSON.parse(text);try{await this.cache?.put('ciphertext',id,value);}catch{}
+   if(value!==null)try{await this.cache?.put('ciphertext',id,value);}catch{}
    return value;
+   });
   })();
   this.reads.set(id,work);
   try{return await work;}finally{this.reads.delete(id);}

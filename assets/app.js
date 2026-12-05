@@ -248,8 +248,10 @@
 
   // ---------- оболочка ----------
   function renderTabs() {
-    $('profile-name').textContent = st.me?.full_name || 'Мой профиль';
-    $('profile-role').textContent = isAdmin() ? 'Администратор' : 'Сотрудник';
+    // Закэшированная прежняя HTML-оболочка может ещё не содержать новый блок профиля.
+    const profileName = $('profile-name'), profileRole = $('profile-role');
+    if (profileName) profileName.textContent = st.me?.full_name || 'Мой профиль';
+    if (profileRole) profileRole.textContent = isAdmin() ? 'Администратор' : 'Сотрудник';
     $('tabs').innerHTML = TABS.filter((t) => !t.top && (!t.admin || isAdmin())).map((t) =>
       `<button type="button" data-tab="${t.id}" ${st.tab === t.id ? 'aria-current="page"' : ''} ${t.id === 'dir' ? 'aria-label="Представители"' : ''} class="${st.tab === t.id ? 'on' : ''}">${t.icon}<span>${t.id === 'dir' ? '<span class="tab-long">Представители</span><span class="tab-short" aria-hidden="true">Торговые</span>' : t.label}</span>${t.id === 'today' && badgeCount() ? `<em class="tab-badge">${badgeCount()}</em>` : ''}</button>`).join('');
     const n = badgeCount();
@@ -266,7 +268,7 @@
   });
   // Профиль открывает «Ещё», слева появляется «Назад» на прежнюю вкладку
   $('nav-more').addEventListener('click', () => { if (st.tab === 'more') return; A.haptic(); st.back = st.tab; openTab('more'); });
-  $('sidebar-profile').addEventListener('click', () => $('nav-more').click());
+  $('sidebar-profile')?.addEventListener('click', () => $('nav-more').click());
   $('nav-left').addEventListener('click', () => { if (st.tab !== 'more') return; A.haptic(); openTab(st.back || 'today'); });
   A.navScroll($('nav'));
   function createForTab() {

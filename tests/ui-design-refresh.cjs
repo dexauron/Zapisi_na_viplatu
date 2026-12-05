@@ -85,6 +85,16 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), { status
     assert.equal(employee.doc.querySelector('#page').dataset.view, 'today');
     assert.ok(!employee.doc.querySelector('#tabs [data-tab=payouts]')); assert.ok(!employee.doc.querySelector('#tabs [data-tab=sum]'));
     assert.deepEqual(employee.errors, []);
-    console.log('Design refresh DOM PASS: 3 widths, default invoice list, search focus, durable menus, export, panes, role isolation, document retry/null date, late preferences, zero financial writes');
+    // В прежнем HTML нет нового блока профиля. Удаляем его до выполнения нового app.js.
+    const legacy = await fixture(base, '/app.html', 390, { setup(w) {
+      w.document.addEventListener('load', event => {
+        if (event.target.tagName === 'SCRIPT' && event.target.src.endsWith('/assets/act.js')) w.document.querySelector('#sidebar-profile')?.remove();
+      }, true);
+    } }); windows.push(legacy.dom.window);
+    await legacy.until(() => legacy.doc.querySelector('[data-list-toggle]'));
+    assert.equal(legacy.doc.querySelector('#sidebar-profile'), null);
+    assert.equal(legacy.doc.querySelector('#nav').classList.contains('hidden'), false, 'Новый код запускается с прежней HTML-оболочкой из кэша');
+    assert.equal(legacy.doc.querySelectorAll('[data-pay]').length, 2); assert.equal(legacy.state.calls, 0); assert.deepEqual(legacy.errors, []);
+    console.log('Design refresh DOM PASS: 3 widths, default invoice list, search focus, durable menus, export, panes, role isolation, document retry/null date, late preferences, legacy cached shell, zero financial writes');
   } finally { windows.forEach(window => window.close()); server.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

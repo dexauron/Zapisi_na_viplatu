@@ -24,7 +24,7 @@ const {fixture,server,rep}=require('./ui-payouts.cjs'),assert=require('node:asse
   const host=f.doc.createElement('div');f.doc.body.append(host);let metaReads=0;const models=Array.from({length:4000},(_,i)=>({id:String(i),supplierId:String(i),supplier:'Поставщик '+i,company:'Компания '+i,date:'2026-11-20',amount:1}));
   f.dom.window.App.lists.mount(host,{key:'stress.documents',rows:models,meta:r=>{metaReads++;return r;},renderRow:r=>'<button data-stress-row>'+r.id+'</button>'});
   assert.equal(host.querySelectorAll('[data-list-toggle]').length,40);assert.ok(host.querySelectorAll('[data-stress-row]').length<=400);assert.equal(metaReads,4000);
-  let exported;f.dom.window.App.toExcel=(name,head,rows)=>exported=rows;const select=host.querySelector('[data-select-page]');select.checked=true;select.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));host.querySelector('[data-export]').click();assert.equal(exported.length,4000);
+  let exported;f.dom.window.App.toExcel=(name,head,rows)=>exported=rows;host.querySelector('[data-list-select-mode]').click();const select=host.querySelector('[data-select-page]');select.checked=true;select.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));host.querySelector('[data-export]').click();assert.equal(exported.length,4000);
   console.log('Documents DOM PASS: 1501 documents, paid invoice search, retry without false empty state, 4000 supplier groups, complete export, zero financial writes');
  }finally{f?.dom.window.close();server.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

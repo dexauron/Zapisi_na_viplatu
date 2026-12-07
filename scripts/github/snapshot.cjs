@@ -91,17 +91,25 @@ async function decodeSnapshot(root,{store,key,schemaHash,read}){
  if(root.format!=='sverka-snapshot-v2'||root.store!==store||root.schemaHash!==schemaHash||!Number.isSafeInteger(root.revision)||root.revision<1)throw P.error('SCHEMA_MISMATCH');
  if(S.canonical(root.spec.map(s=>s.table))!==S.canonical(TABLES)||Object.keys(root.chunks).length!==TABLES.length*BUCKETS)throw P.error('INVALID_SNAPSHOT');
  validateSequences(root.spec,root.sequences);
- const chunks=[];
- for(const s of root.spec)for(let i=0;i<BUCKETS;i++){
-  const id=s.table.replace('.','_')+'_'+String(i).padStart(2,'0'),c=root.chunks[id];
-  if(c?.count===0&&c.path===null&&c.revision===0&&c.hash===fingerprint(key,'[]')){chunks.push({id,data:'[]',count:0});continue;}
-  if(!c||c.path!=='data/v1/chunks/'+id+'.enc')throw P.error('INVALID_SNAPSHOT');
-  const payload=await S.openKey(await read(c.path),key,meta(store,id,c.revision));
-  const data=gunzipSync(P.un64(payload.gzip,MAX_CHUNK),{maxOutputLength:MAX_CHUNK}).toString('utf8');
-  const rows=JSON.parse(data);
-  if(fingerprint(key,data)!==c.hash||!Array.isArray(rows)||rows.length!==c.count||rows.some(r=>typeof r!=='string'))throw P.error('INVALID_SNAPSHOT');
-  chunks.push({id,data,count:c.count});
+ const ids=root.spec.flatMap(s=>Array.from({length:BUCKETS},(_,i)=>s.table.replace('.','_')+'_'+String(i).padStart(2,'0'))),chunks=new Array(ids.length),emptyHash=fingerprint(key,'[]');
+ let next=0,failed=false;
+ async function load(){
+  // Только чтение зафиксированного снимка. Порядок частей не зависит от сети;
+  // восстановление БД начнётся лишь после проверки всего результата.
+  while(!failed&&next<ids.length){
+   const at=next++,id=ids[at],c=root.chunks[id];
+   try{
+    if(c?.count===0&&c.path===null&&c.revision===0&&c.hash===emptyHash){chunks[at]={id,data:'[]',count:0};continue;}
+    if(!c||c.path!=='data/v1/chunks/'+id+'.enc')throw P.error('INVALID_SNAPSHOT');
+    const payload=await S.openKey(await read(c.path),key,meta(store,id,c.revision));
+    const data=gunzipSync(P.un64(payload.gzip,MAX_CHUNK),{maxOutputLength:MAX_CHUNK}).toString('utf8');
+    const rows=JSON.parse(data);
+    if(fingerprint(key,data)!==c.hash||!Array.isArray(rows)||rows.length!==c.count||rows.some(r=>typeof r!=='string'))throw P.error('INVALID_SNAPSHOT');
+    chunks[at]={id,data,count:c.count};
+   }catch(e){failed=true;throw e;}
+  }
  }
+ await Promise.all(Array.from({length:4},()=>load()));
  return {spec:root.spec,chunks,sequences:root.sequences};
 }
 async function restoreDatabase(db,snapshot){

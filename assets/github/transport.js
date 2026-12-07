@@ -29,8 +29,10 @@ class Transport{
   if(!response.ok)throw Object.assign(P.error('GITHUB_'+response.status),{status:response.status});
   try{return await response.json();}catch(e){if(method==='GET'&&e.name==='SyntaxError')throw P.error('READ_UNAVAILABLE');throw e;}
  }
- async head(){
-  if(this.latest&&Date.now()-this.latest.at<15000)return this.latest.sha;
+ async head({maxAge=15000}={}){
+  // Частые проверки квитанции разрешены только при рабочем служебном доступе.
+  const age=this.token&&Date.now()>=this.publicReadUntil&&Number.isSafeInteger(maxAge)?Math.max(2000,Math.min(15000,maxAge)):15000;
+  if(this.latest&&Date.now()-this.latest.at<age)return this.latest.sha;
   if(this.headWork)return this.headWork;
   this.headWork=(async()=>{const value=await this.api('/git/ref/heads/github-data'),sha=value.object?.sha;if(!/^[a-f0-9]{40}$/.test(sha||''))throw P.error('INVALID_HEAD');this.latest={sha,at:Date.now()};return sha;})();
   try{return await this.headWork;}finally{this.headWork=null;}

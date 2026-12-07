@@ -58,7 +58,7 @@ class Client{
    // Таймер может сработать между восстановлением профиля и configure().
    // Не кэшировать очередь без ключа: после загрузки она создастся заново.
    if(!this.brokerPublicKey)throw P.error('INBOX_NOT_CONFIGURED');
-   return new root.SverkaGitQueue.Queue({store:this.store,profile,brokerPublicKey:this.brokerPublicKey,storage:localStorage,send:e=>this.transport.send(e),readReceipt:async audience=>this.transport.read('data/v1/receipts/'+audience+'.enc',await this.transport.head(),{optional:true})});
+   return new root.SverkaGitQueue.Queue({store:this.store,profile,brokerPublicKey:this.brokerPublicKey,storage:localStorage,send:e=>this.transport.send(e),readReceipt:async audience=>this.transport.read('data/v1/receipts/'+audience+'.enc',await this.transport.head({maxAge:2000}),{optional:true})});
   }});
   this.waits=new Map();this.activeWork=new Map();this.completed=new Map();this.pendingRequests=new Map();this.generation=0;this.resuming=null;this.checking=false;
   const oldRef=String(config.SUPABASE_URL||'').replace(/^https:\/\//,'').split('.')[0];

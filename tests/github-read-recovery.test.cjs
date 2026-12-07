@@ -61,3 +61,20 @@ test('Части разных таблиц скачиваются не боль�
  assert.equal((await all).length,11);assert.ok(peak<=4,'Одновременных загрузок: '+peak);
  assert.equal(f.transport.reads.size,0);
 });
+test('Ожидание квитанции быстрее обновляет HEAD, обычное чтение сохраняет прежний кэш',async()=>{
+ let sha=head;
+ const f=fixture(async()=>json({object:{sha}}));f.transport.token='fixture-token';
+ assert.equal(await f.transport.head(),head);
+ sha='b'.repeat(40);f.transport.latest.at-=3000;
+ assert.equal(await f.transport.head({maxAge:2000}),sha);
+ assert.equal(f.calls.length,2);
+ f.transport.latest.at-=3000;
+ assert.equal(await f.transport.head(),sha);assert.equal(f.calls.length,2);
+});
+test('Ускоренная проверка квитанции не повышает частоту анонимных запросов',async()=>{
+ const f=fixture(async()=>json({object:{sha:head}}));
+ await f.transport.head();f.transport.latest.at-=3000;
+ assert.equal(await f.transport.head({maxAge:2000}),head);assert.equal(f.calls.length,1);
+ f.transport.token='fixture-token';f.transport.publicReadUntil=Date.now()+60000;
+ assert.equal(await f.transport.head({maxAge:2000}),head);assert.equal(f.calls.length,1);
+});

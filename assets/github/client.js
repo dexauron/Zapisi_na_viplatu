@@ -19,6 +19,7 @@ async function uploadBytes(operation,{compress=true}={}){
 function human(error){
  const code=error?.code||'';
  const labels={IMPORT_ALREADY_PENDING:'Предыдущая загрузка ещё не завершена. Продолжите её в окне загрузки',IMPORT_LOCK_UNAVAILABLE:'Браузер не поддерживает безопасное продолжение импорта. Обновите браузер',IMPORT_ROW_TOO_LARGE:'В выгрузке слишком большая строка. Проверьте файл',IMPORT_REJECTED:'Загрузка отклонена. Проверьте файл перед повторной загрузкой',LOCAL_READ_TIMEOUT:'Расчёт занял слишком много времени. Повторите загрузку',FILE_TYPE_NOT_ALLOWED:'Поддерживаются PDF, фото, Excel, TXT и CSV. Проверьте формат файла',INVALID_FILE:'Не удалось прочитать файл',FILE_LIMIT:'В одной карточке можно хранить до 20 файлов',FILE_STORAGE_LIMIT:'Достигнут общий объём вложений 50 МБ. Обратитесь к администратору',WORKSPACE_LIMIT:'Достигнут объём обсуждений. Обратитесь к администратору',INVALID_COMMENT:'Комментарий: от 1 до 4000 символов',PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
+ Object.assign(labels,{INVALID_RECEIPT:'Не удалось проверить подтверждение сохранения. Запрос оставлен для проверки.',PENDING_NOT_FOUND:'Не найдена локальная запись запроса. Проверьте результат в «Сохранение изменений».'});
  const retryable=root.SverkaGitSession?.isTemporaryReadError?.(error)===true;
  return {...error,code,...(retryable?{retryable:true}:{}),message:labels[code]||(retryable?'Нет связи с хранилищем. Повторите после восстановления подключения':error?.message)||code||'Не удалось выполнить действие'};
 }
@@ -53,7 +54,12 @@ class Client{
   this.storage=new root.SverkaGitStorage.Storage(this.store);
   this.transport=new root.SverkaGitTransport.Transport({repo:config.GITHUB_REPO,store:this.store,cache:this.storage});
   this.session=new root.SverkaGitSession.Session({store:this.store,head:()=>this.transport.head(),read:(p,h)=>this.transport.read(p,h),cache:this.storage,lifetimeMs:null});
-  this.provider=new root.SverkaGitProvider.Provider({session:this.session,createQueue:profile=>new root.SverkaGitQueue.Queue({store:this.store,profile,brokerPublicKey:this.brokerPublicKey,storage:localStorage,send:e=>this.transport.send(e),readReceipt:async audience=>this.transport.read('data/v1/receipts/'+audience+'.enc',await this.transport.head(),{optional:true})})});
+  this.provider=new root.SverkaGitProvider.Provider({session:this.session,createQueue:profile=>{
+   // Таймер может сработать между восстановлением профиля и configure().
+   // Не кэшировать очередь без ключа: после загрузки она создастся заново.
+   if(!this.brokerPublicKey)throw P.error('INBOX_NOT_CONFIGURED');
+   return new root.SverkaGitQueue.Queue({store:this.store,profile,brokerPublicKey:this.brokerPublicKey,storage:localStorage,send:e=>this.transport.send(e),readReceipt:async audience=>this.transport.read('data/v1/receipts/'+audience+'.enc',await this.transport.head(),{optional:true})});
+  }});
   this.waits=new Map();this.activeWork=new Map();this.completed=new Map();this.pendingRequests=new Map();this.generation=0;this.resuming=null;this.checking=false;
   const oldRef=String(config.SUPABASE_URL||'').replace(/^https:\/\//,'').split('.')[0];
   this.legacyStorageKey=oldRef?'sb-'+oldRef+'-auth-token':null;
@@ -208,7 +214,8 @@ class Client{
     if(this.session.current!==current)throw P.error('SESSION_CHANGED');
     let result;
     try{result=await this.provider.checkResult(id);}catch(e){
-     if(['ACCESS_DENIED','SESSION_CHANGED','SESSION_EXPIRED'].includes(e.code))throw e;
+     // Повторять сетевой сбой, но не выдавать ошибку ключа или квитанции за обрыв связи.
+     if(!root.SverkaGitSession?.isTemporaryReadError?.(e))throw e;
      this.status('Нет связи с общей базой. Изменение остаётся в очереди.',true);await pause(6000);continue;
     }
     if(result.status==='confirmed'||result.status==='rejected'){

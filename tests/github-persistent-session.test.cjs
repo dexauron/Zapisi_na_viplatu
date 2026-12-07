@@ -3,8 +3,11 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const {IDBFactory}=require('fake-indexeddb'),{randomUUID,randomBytes,webcrypto}=require('node:crypto');
 const S=require('../assets/github/store.cjs');
-async function fixture({withTable=false}={}){
+const P=require('../assets/github/protocol.js');
+async function fixture({withTable=false,withQueue=false}={}){
  const store='persistent_fixture',id=randomUUID(),profile={id:randomUUID(),epoch:1,readKey:randomBytes(32).toString('base64')};
+ const broker=withQueue?await P.brokerKeys():null;
+ if(withQueue)Object.assign(profile,await P.identity());
  const me={user_id:id,active:true,role:'admin'},values=new Map(),indexedDB=new IDBFactory();
  const backend={files:new Map(),head:'a'.repeat(40),offline:false,reads:[]},clock={value:Date.now()};
  async function publish(revoked=false){
@@ -18,20 +21,20 @@ async function fixture({withTable=false}={}){
   backend.files.set('data/v1/views/'+profile.id+'.enc',await S.sealKey({actor:profile.id,epoch:1,revoked,identity:revoked?null:{kind:'staff',user:{id}},bootstrap:revoked?null:{me},tables,chunks},profile.readKey,{store,audience:profile.id,revision:revoked?2:1}));
  }
  await publish();
- const audience=profile.id+'_transport';backend.files.set('data/v1/views/'+audience+'.enc',await S.sealKey({brokerPublicKey:'fixture-broker',queueToken:'fixture-transport'},profile.readKey,{store,audience,revision:1}));
+ const audience=profile.id+'_transport';backend.files.set('data/v1/views/'+audience+'.enc',await S.sealKey({brokerPublicKey:broker?.publicKey||'fixture-broker',queueToken:'fixture-transport'},profile.readKey,{store,audience,revision:1}));
  function page(){
-  const context=vm.createContext({crypto:webcrypto,indexedDB,TextEncoder,TextDecoder,Buffer,clock,backend,structuredClone,console,setInterval:()=>0});
+  const context=vm.createContext({crypto:webcrypto,indexedDB,TextEncoder,TextDecoder,Buffer,clock,backend,structuredClone,console,navigator:{onLine:true},setInterval:()=>0});
   vm.runInContext(`window=globalThis;addEventListener=()=>{};const NativeDate=Date;Date=class extends NativeDate{constructor(...a){super(...(a.length?a:[clock.value]));}static now(){return clock.value;}};`,context);
   context.localStorage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
-  for(const name of ['protocol.js','vault.js','access.js','reader.js','session.js','storage.js','provider.js','client.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../assets/github',name),'utf8'),context);
+  for(const name of ['protocol.js','vault.js','access.js','reader.js','session.js','storage.js','queue.js','provider.js','client.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../assets/github',name),'utf8'),context);
   vm.runInContext(`SverkaGitTransport={Transport:class{async head(){if(backend.offline)throw TypeError('Failed to fetch');return backend.head;}async read(p){if(backend.offline)throw TypeError('Failed to fetch');backend.reads.push(p);return structuredClone(backend.files.get(p));}}};`,context);
   context.config={GITHUB_STORE:store,GITHUB_REPO:'fixture/repository'};
   context.serializedProfile=JSON.stringify(profile);
-  const client=vm.runInContext('new SverkaGitClient.Client(config)',context);client.monitor=()=>{};client.status=()=>{};client.fixtureProfile=vm.runInContext('JSON.parse(serializedProfile)',context);
+  const client=vm.runInContext('new SverkaGitClient.Client(config)',context);client.monitor=()=>{};client.status=()=>{};client.fixtureProfile=vm.runInContext('JSON.parse(serializedProfile)',context);client.fixtureOperation=vm.runInContext('({type:"fixture_only"})',context);
   return client;
  }
  async function signedIn(){const client=page();await client.session.resume(client.fixtureProfile);await client.configure();await client.persist();return client;}
- return {page,signedIn,values,profile,id,backend,clock,publish};
+ return {page,signedIn,values,profile,id,backend,clock,publish,store,broker};
 }
 test('Настоящий клиент помнит вход на новой странице после длительного перерыва, пароль и ключи открыто не сохраняются',async()=>{
  const f=await fixture(),a=await f.signedIn(),key=a.auth.storageKey;
@@ -71,4 +74,22 @@ test('Настоящий клиент на новой странице испо�
  const next=await b.from('orders').select();assert.equal(next.error,null);assert.equal(next.data[0].amount,'12345.67');
  assert.equal(f.backend.reads.filter(p=>p.endsWith('_orders_0.enc')).length,1);
  a.session.signOut();b.session.signOut();
+});
+test('Монитор во время восстановления входа не запоминает очередь без ключа шифрования',async()=>{
+ const f=await fixture({withQueue:true}),a=await f.signedIn(),b=f.page();
+ let entered,release;
+ const started=new Promise(resolve=>entered=resolve),blocked=new Promise(resolve=>release=resolve),read=b.transport.read.bind(b.transport);
+ b.transport.read=async p=>{if(p.endsWith('_transport.enc')){entered();await blocked;}return read(p);};
+ const restoring=b.auth.getSession();
+ try{
+  await started;
+  // Таймер монитора может сработать после чтения профиля, пока ключ очереди ещё загружается.
+  await b.constructor.prototype.monitor.call(b);
+  release();
+  assert.equal((await restoring).error,null);
+  const prepared=await b.provider.prepare(b.fixtureOperation),{queue}=await b.queue({refresh:false});
+  const signed=await P.unpack(JSON.parse(JSON.stringify(queue.load(prepared.id).envelope)),f.broker.privateKey,f.store);
+  assert.equal(signed.body.operation.type,'fixture_only');
+  assert.equal(signed.body.actor,f.profile.id);
+ }finally{release();await restoring;a.session.signOut();b.session.signOut();}
 });

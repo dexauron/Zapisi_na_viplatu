@@ -1,8 +1,8 @@
 // Регрессии асинхронного входа и подтверждённых отказов; только вымышленные данные.
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-function fixture(){
- const context=vm.createContext({crypto:require('node:crypto').webcrypto,TextEncoder,TextDecoder,Buffer,Event,setTimeout,clearTimeout,console});
+function fixture({timer=setTimeout}={}){
+ const context=vm.createContext({crypto:require('node:crypto').webcrypto,TextEncoder,TextDecoder,Buffer,Event,setTimeout:timer,clearTimeout,console,SverkaGitSession:{isTemporaryReadError:require('../assets/github/session.js').isTemporaryReadError}});
  vm.runInContext('window=globalThis;navigator={};dispatchEvent=()=>{};',context);
  for(const file of ['protocol.js','provider.js','client.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../assets/github',file),'utf8'),context);
  vm.runInContext(`
@@ -69,4 +69,12 @@ test('Смена учётки во время сохранения плана н
 });
 test('Пустая очередь монитора не перечитывает базу каждые шесть секунд',async()=>{
  const run=fixture();assert.equal(await run(`(async()=>{current={profile:{id:'fixture',epoch:1,readKey:'fixture'}};navigator.onLine=true;c.session.store='fixture';c.session.snapshot=async()=>{};let refreshes=0;c.session.refresh=async()=>{refreshes++;};c.provider=new SverkaGitProvider.Provider({session:c.session,createQueue:profile=>({profile,store:'fixture',list:()=>[]})});for(let i=0;i<8;i++)await SverkaGitClient.Client.prototype.monitor.call(c);return refreshes===0;})()`),true);
+});
+test('Ошибка проверки подтверждения не маскируется под потерю связи и не удаляет запрос',async()=>{
+ const run=fixture({timer:fn=>setImmediate(fn)});
+ assert.equal(await run(`(async()=>{current={profile:{id:'fixture'}};c.waits=new Map();let checks=0,warnings=0;c.status=()=>{warnings++;};c.provider={checkResult:async()=>{throw P.error(++checks===1?'INVALID_RECEIPT':'SESSION_CHANGED');}};localStorage.setItem('fixture-request','same-uuid');try{await c.wait('same-uuid',current);return false;}catch(e){return e.code==='INVALID_RECEIPT'&&checks===1&&warnings===0&&localStorage.getItem('fixture-request')==='same-uuid'&&c.waits.size===0;}})()`),true);
+});
+test('Временная ошибка хранилища повторяет проверку прежнего запроса до подтверждения',async()=>{
+ const run=fixture({timer:fn=>setImmediate(fn)});
+ assert.equal(await run(`(async()=>{current={profile:{id:'fixture'}};c.waits=new Map();let checks=0;c.provider={checkResult:async()=>{if(++checks===1)throw P.error('GITHUB_503');return {status:'confirmed',result:{ok:true,data:'confirmed-fixture'}};}};const value=await c.wait('same-uuid',current);return value==='confirmed-fixture'&&checks===2&&c.waits.size===0;})()`),true);
 });

@@ -2,7 +2,7 @@
 const CACHE = 'sverka-shell-v3';
 const PREVIOUS = 'sverka-shell-v2';
 const SCOPE = new URL(self.registration.scope);
-const PAGES = new Set(['', 'app.html', 'index.html', 'list.html', 'admin.html']);
+const PAGES = new Set(['', 'app.html', 'index.html', 'list.html', 'admin.html', 'data.html']);
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 

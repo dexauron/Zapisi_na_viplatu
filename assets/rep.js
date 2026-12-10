@@ -61,6 +61,7 @@
         </div>
         <button class="btn blue" type="submit">Войти</button>
         <p class="footer-note" style="text-align:center;margin-top:14px">${A.esc(msg || 'Логин и пароль выдаёт магазин. Можно открыть и личную ссылку из сообщения.')}</p>
+        <p class="footer-note" style="text-align:center"><a href="data.html">Как хранятся данные</a></p>
       </form>`;
     document.getElementById('rl').addEventListener('submit', async (e) => {
       e.preventDefault();

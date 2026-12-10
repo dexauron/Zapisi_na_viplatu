@@ -1409,7 +1409,8 @@
         Safari → «Поделиться» → «На экран Домой». Приложение откроется без адресной строки, как обычное.</div></div></div></div>`;
     }
     html += `<div class="section-h"><span>Связь</span></div><div class="list"><button class="cell action" id="netcheck">Проверить связь</button></div>
-      <div class="footer-note">Проверьте доступность сайта и хранилища, если данные не обновляются.</div>`;
+      <div class="footer-note">Проверьте доступность сайта и хранилища, если данные не обновляются.</div>
+      <p class="footer-note"><a href="data.html">Как хранятся данные</a></p>`;
     html += `<div class="section-h"><span>Оформление</span></div><div class="segmented" id="theme">${[['light', 'Светлое'], ['dark', 'Тёмное'], ['auto', 'Как в системе']]
       .map(([k, l]) => `<button data-k="${k}" class="${A.getTheme() === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="section-h"><span>Размер текста</span></div><div class="segmented" id="fz">${[['n', 'Обычный'], ['l', 'Крупный'], ['xl', 'Очень крупный']]

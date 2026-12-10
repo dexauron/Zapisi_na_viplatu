@@ -1529,26 +1529,12 @@
   const cacheMatches = (cache) => accountId && cache?.me?.user_id === accountId &&
     (!cache.project || cache.project === sb.auth.storageKey);
 
-  async function send(w, owner, {background=false}={}) {
-    const { data: { session }, error: sessionError } = await sb.auth.getSession();
-    if (sessionError) throw sessionError;
-    if (session?.user.id !== owner || owner !== accountId) throw new Error('Сессия изменилась. Войдите в ту же учётную запись.');
-    const bearer = `Bearer ${session.access_token}`;
-    let q;
-    if (w.op === 'insert') q = sb.from(w.table).insert({ ...w.row, id: w.id }).select().single();
-    else if (w.op === 'update') q = sb.from(w.table).update(w.row).eq('id', w.id).select().single();
-    else q = sb.from(w.table).delete().eq('id', w.id);
-    if (w.op === 'update' && w.expectedUpdatedAt) q = q.eq('updated_at', w.expectedUpdatedAt);
-    if(background&&sb.optimisticWrites&&['insert','update'].includes(w.op)&&!Object.hasOwn(w.row,'status')&&!(w.table==='payouts'&&listOf(w.table).find(r=>r.id===w.id)?.status==='paid'))q.background();
-    const { data, error } = await q.setHeader('Authorization', bearer);
-    if (error && w.op === 'insert' && error.code === '23505') {
-      const existing = await sb.from(w.table).select('*').eq('id', w.id).single().setHeader('Authorization', bearer);
-      if (existing.data) return existing.data; // тот же запрос уже сохранён
-    }
-    if (error && w.op === 'update' && error.code === 'PGRST116') { const latest = await sb.from(w.table).select('*').eq('id',w.id).maybeSingle(); if(latest.data) throw Object.assign(new Error('Запись уже изменена другим сотрудником'),{code:'40001',latest:latest.data,attempted:w.row}); throw new Error('Запись больше недоступна. Обновите список.'); }
-    if (error) throw error;
-    return data;
-  }
+  const records = new window.RecordService.Records({
+    repository: window.RecordRepository.create(sb),
+    currentOwner: () => accountId,
+    record: (table, id) => listOf(table).find(row => row.id === id),
+  });
+  const send = (w, owner, options) => records.send(w, owner, options);
   // Местное отражение изменения (до ответа сервера или без сети)
   function applyLocal(w, pending) {
     const list = listOf(w.table);

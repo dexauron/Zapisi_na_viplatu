@@ -1,7 +1,29 @@
 // Приложение сотрудников магазина и администратора
-(function () {
+(async function () {
   const A = window.App;
   const sb = A.sb;
+  const appScript = document.currentScript?.src || new URL('assets/app.js', document.baseURI).href;
+  // Старая HTML-оболочка из кэша ещё не знает новых файлов. Загружаем их
+  // с версией текущего app.js до запуска экранов и восстановления очереди.
+  if (!window.RecordRepository || !window.RecordService) {
+    const source = new URL(appScript);
+    try {
+      await Promise.all([['./repositories/records.js', 'RecordRepository'], ['./services/records.js', 'RecordService']]
+        .filter(([, name]) => !window[name]).map(([filename]) => new Promise((resolve, reject) => {
+          const script = document.createElement('script'), url = new URL(filename, source);
+          url.search = source.search; script.src = url.href;
+          script.onload = resolve; script.onerror = reject; document.head.append(script);
+        })));
+      if (!window.RecordRepository || !window.RecordService) throw new Error('UI_MODULE_MISSING');
+    } catch {
+      const message = 'Не удалось загрузить обновление. Проверьте связь и обновите страницу.';
+      document.getElementById('boot')?.classList.add('hidden');
+      const error = document.getElementById('boot-error');
+      if (error) { error.hidden = false; error.querySelector('p').textContent = message; }
+      else A.toast(message, true);
+      return;
+    }
+  }
   const $ = (id) => document.getElementById(id);
   const E = A.esc;
   const STAFF_DOMAIN = 'staff.zapisi.app', REP_DOMAIN = 'rep.zapisi.app';
@@ -2294,7 +2316,6 @@
 
   // ---------- загрузка справочника представителей из 1С ----------
   const loadXLSX = () => A.loadXLSX();
-  const appScript = document.currentScript.src;
   function read1CFile(file) {
     const url = new URL('import1c-worker.js', appScript);
     url.search = new URL(appScript).search;

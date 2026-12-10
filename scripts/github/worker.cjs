@@ -20,7 +20,7 @@ async function main(env=process.env){
  const key=env.SVERKA_STATE_KEY;if(P.un64(key,32).length!==32)throw P.error('INVALID_KEY');
  let privateKey;try{privateKey=JSON.parse(env.SVERKA_BROKER_PRIVATE_KEY);}catch{throw P.error('INVALID_BROKER_KEY');}
  const store=env.SVERKA_STORE;if(!/^[a-zA-Z0-9_-]{1,80}$/.test(store||''))throw P.error('INVALID_STORE');
- const api=connect({repo:env.GITHUB_REPOSITORY,token:env.GITHUB_TOKEN});
+ const api=connect({repo:env.GITHUB_REPOSITORY,token:env.GITHUB_TOKEN,inboxAuthor:env.SVERKA_INBOX_AUTHOR||undefined});
  // URL сервера не принимается: восстановление никогда не направляется в рабочий Supabase.
  const {Client}=require('pg'),db=new Client({host:'127.0.0.1',port:54322,user:'postgres',password:'postgres',database:'postgres'});
  await db.connect();

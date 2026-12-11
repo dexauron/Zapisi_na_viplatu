@@ -16,6 +16,11 @@ test('Аварийное чтение берёт свою копию без се
  assert.ok(!JSON.stringify(file).includes('must-not-export'));assert.equal(data.cache.access,undefined);
  const row=file.sheets.find(s=>s.name==='Выплаты').rows[0];assert.equal(row[0],'00001234567890123456789');assert.equal(row[4],123.45);assert.equal(row[6],'00007');
 });
+test('Частичный резерв, основание и даты не теряются в аварийной выгрузке выплаты',async()=>{
+ const cache=seed();Object.assign(cache.payouts[0],{amount:150,status:'reserved',reserved_amount:100,basis:'Накладная Тест',doc_id:'0000123',updated_at:'2026-12-10T10:00:00Z'});
+ const file=build(await fixture(cache).repo.read()),sh=file.sheets.find(s=>s.name==='Выплаты'),row=sh.rows[0];
+ assert.equal(row[sh.head.indexOf('Сумма, ₽')],150);assert.equal(row[sh.head.indexOf('Отложено, ₽')],100);assert.equal(row[sh.head.indexOf('Основание выплаты')],'Накладная Тест');assert.equal(row[sh.head.indexOf('ID документа 1С')],'0000123');assert.equal(row[sh.head.indexOf('Изменено в базе')],'2026-12-10T10:00:00Z');
+});
 test('Чужая копия, выход и другой проект не дают выгрузку',async()=>{
  for(const change of [f=>{f.values.delete(keys(config).auth);},f=>{const c=seed();c.me.user_id='other';f.values.set(keys(config).cache,JSON.stringify(c));},f=>{const c=seed();c.project='other-project';f.values.set(keys(config).cache,JSON.stringify(c));}]){
   const f=fixture();change(f);await assert.rejects(f.repo.read(),/Нет сохранённой копии/);

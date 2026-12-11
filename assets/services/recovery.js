@@ -15,15 +15,16 @@ function build({cache,commands=[],warnings=[]}){
   tables[w.table].set(w.id,{status:w.table==='payouts'?'to_pay':'ordered',...old,...w.row,id:w.id,_pending:true});
  }
  const sheets=[],pending=[];
+ const details=['Дата ожидаемого прихода','Отложено, ₽','Фактически пришло, ₽','Основание выплаты','Дата выдачи','Подтверждение получения','ID документа 1С','Создано','Изменено в базе'];
  for(const table of admin?['payouts','orders']:['orders']){
   const payout=table==='payouts',title=payout?'Выплаты':'Заказы';
-  const head=['ID','Представитель','Компания','Магазин','Сумма, ₽',payout?'Дата выплаты':'Дата заказа',payout?'№ накладной':'№ заказа','Статус','Подтверждение','Комментарий'];
+  const head=['ID','Представитель','Компания','Магазин','Сумма, ₽',payout?'Дата выплаты':'Дата заказа',payout?'№ накладной':'№ заказа','Статус','Подтверждение','Комментарий',...details];
   const rows=[...tables[table].values()].map(r=>{
-   const row=[text(r.id),name(r.rep_id),company(r.rep_id),text(stores.get(r.store_id)||r.store_id),amount(r.amount),text(payout?r.payout_date:r.order_date),text(payout?r.invoice_no:r.order_no),r._pending&&r.status==='paid'?'Статус не подтверждён':(payout?pay:order)[r.status]||text(r.status),r._pending?'Нет подтверждения':'Сохранённая копия',text(r.comment)];
+   const row=[text(r.id),name(r.rep_id),company(r.rep_id),text(stores.get(r.store_id)||r.store_id),amount(r.amount),text(payout?r.payout_date:r.order_date),text(payout?r.invoice_no:r.order_no),r._pending&&r.status==='paid'?'Статус не подтверждён':(payout?pay:order)[r.status]||text(r.status),r._pending?'Нет подтверждения':'Сохранённая копия',text(r.comment),text(r.expected_date),payout?amount(r.reserved_amount):'',payout?'':amount(r.actual_amount),text(r.basis),text(r.paid_at),text(r.received_at),text(r.doc_id),text(r.created_at),text(r.updated_at)];
    if(r._pending)pending.push([title,...row]);return row;
   });sheets.push({name:title,head,rows});
  }
- sheets.push({name:'Неподтверждённые записи',head:['Раздел','ID','Представитель','Компания','Магазин','Сумма, ₽','Дата','№ документа','Статус','Подтверждение','Комментарий'],rows:pending});
+ sheets.push({name:'Неподтверждённые записи',head:['Раздел','ID','Представитель','Компания','Магазин','Сумма, ₽','Дата','№ документа','Статус','Подтверждение','Комментарий',...details],rows:pending});
  sheets.push({name:'Ожидающие команды',head:['Раздел','ID','Действие','Результат','Представитель','Сумма, ₽','Дата','№ документа','Запрошенный статус','Комментарий'],rows:allowed.map(w=>[w.table==='payouts'?'Выплаты':'Заказы',text(w.id),actions[w.action]||text(w.action),states[w.status]||'Нет подтверждения',name(w.row.rep_id),amount(w.row.amount),text(w.row.payout_date||w.row.order_date),text(w.row.invoice_no||w.row.order_no),text(w.row.status),text(w.row.comment)])});
  const notes=[['Последнее обновление общей копии',text(cache.lastSync)||'Дата неизвестна — старая копия'],['Копия сохранена на устройстве',text(cache.savedAt)||'Дата неизвестна — старая копия'],['Начало загруженной истории',text(cache.historyFrom)||'Неизвестно'],['Состав файла','Только записи, загруженные на это устройство, и доступные ожидающие изменения. Это не полная резервная копия базы.'],['Подтверждение','Сохранённая копия может устареть. Неподтверждённые изменения и команды не доказывают выдачу денег.'],...warnings.map(w=>['Предупреждение',w])];
  sheets.unshift({name:'О копии',head:['Сведения','Значение'],rows:notes});

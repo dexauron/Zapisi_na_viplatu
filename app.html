@@ -31,6 +31,7 @@
   <p class="footer-note" id="login-progress" role="status" hidden></p>
   <p class="footer-note" id="login-error" role="alert" hidden></p>
   <p class="footer-note" style="text-align:center;margin-top:14px">Учётную запись выдаёт администратор</p>
+  <p class="footer-note" style="text-align:center"><a href="data.html">Как хранятся данные</a></p>
   <button class="btn plain" id="login-check" type="button">Проверить связь</button>
 </form>
 
@@ -47,18 +48,26 @@
   <h1>Не удалось загрузить «Сверку»</h1>
   <p>Проверьте подключение к интернету и обновите страницу.</p>
   <a href="app.html">Обновить страницу</a>
+  <p><a href="recovery.html">Скачать сохранённые записи в Excel</a></p>
 </div>
 
 <script>
   (() => {
-    function showStartupError() {
+    function showStartupError(fromError = false) {
       if (!document.getElementById('login').classList.contains('hidden') ||
           !document.getElementById('nav').classList.contains('hidden')) return;
+      if (!fromError && document.getElementById('boot').dataset.loading === 'true') return;
       document.getElementById('boot').classList.add('hidden');
-      document.getElementById('boot-error').hidden = false;
+      const box = document.getElementById('boot-error');
+      if (box.dataset.phase) {
+        box.querySelector('h1').textContent = 'Не удалось загрузить «Сверку»';
+        box.querySelector('p').textContent = 'Проверьте подключение к интернету и обновите страницу.';
+        delete box.dataset.phase;
+      }
+      box.hidden = false;
     }
     window.addEventListener('error', (event) => {
-      if (event.target?.tagName === 'SCRIPT' || event.filename) showStartupError();
+      if (event.target?.tagName === 'SCRIPT' || event.filename) showStartupError(true);
     }, true);
     setTimeout(showStartupError, 25000);
   })();
@@ -88,6 +97,8 @@
 <script src="assets/import1c.js"></script>
 <script src="assets/act.js"></script>
 <script src="assets/factual.js"></script>
+<script src="assets/repositories/records.js"></script>
+<script src="assets/services/records.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>

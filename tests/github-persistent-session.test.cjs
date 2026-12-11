@@ -93,3 +93,22 @@ test('Монитор во время восстановления входа н�
   assert.equal(signed.body.actor,f.profile.id);
  }finally{release();await restoring;a.session.signOut();b.session.signOut();}
 });
+test('Временный отказ настройки очереди на новой странице не сообщает о ручном выходе и позволяет повторить восстановление',async()=>{
+ const f=await fixture(),a=await f.signedIn(),b=f.page(),events=[],saved=f.values.get(a.auth.storageKey),read=b.transport.read.bind(b.transport);
+ b.auth.onAuthStateChange(e=>events.push(e));
+ b.transport.read=async p=>{if(p.endsWith('_transport.enc'))throw Object.assign(Error('GITHUB_503'),{code:'GITHUB_503'});return read(p);};
+ try{
+  const failed=await b.auth.getSession();assert.equal(failed.error?.retryable,true);assert.equal(failed.data.session,null);assert.equal(b.session.info(),null);
+  assert.equal(f.values.get(a.auth.storageKey),saved);assert.ok(!events.includes('SIGNED_OUT'),'Сетевой сбой не должен выключать автоматическое восстановление экрана');
+  b.transport.read=read;const recovered=await b.auth.getSession();assert.equal(recovered.error,null);assert.equal(recovered.data.session?.user.id,f.id);
+ }finally{a.session.signOut();b.session.signOut();}
+});
+test('Настоящий отказ доступа при настройке новой страницы по-прежнему закрывает её сеанс',async()=>{
+ const f=await fixture(),a=await f.signedIn(),b=f.page(),events=[],read=b.transport.read.bind(b.transport);
+ b.auth.onAuthStateChange(e=>events.push(e));
+ b.transport.read=async p=>{if(p.endsWith('_transport.enc'))throw Object.assign(Error('ACCESS_DENIED'),{code:'ACCESS_DENIED'});return read(p);};
+ try{
+  const failed=await b.auth.getSession();assert.equal(failed.error?.code,'ACCESS_DENIED');assert.equal(failed.data.session,null);assert.equal(b.session.info(),null);
+  assert.ok(events.includes('SIGNED_OUT'));assert.equal(b.publicSession(),null);
+ }finally{a.session.signOut();b.session.signOut();}
+});

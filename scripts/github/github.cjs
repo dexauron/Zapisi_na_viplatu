@@ -2,8 +2,10 @@
 'use strict';
 const P=require('../../assets/github/protocol.js');
 const {Repository}=require('../../assets/github/store.cjs');
-function connect({repo,token,branch='github-data',fetch:transport=globalThis.fetch}){
+function connect({repo,token,branch='github-data',inboxAuthor,fetch:transport=globalThis.fetch}){
  if(typeof token!=='string'||!token||typeof transport!=='function')throw P.error('INVALID_TRANSPORT');
+ const author=inboxAuthor===undefined?String(repo||'').split('/')[0]:inboxAuthor;
+ if(typeof author!=='string'||!/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(author))throw P.error('INVALID_INBOX_AUTHOR');
  async function request(path,options={}){
   if(!path.startsWith('/repos/'+repo+'/')||path.includes('..')||/[\r\n]/.test(path))throw P.error('INVALID_API_PATH');
   return transport('https://api.github.com'+path,{...options,redirect:'error',signal:AbortSignal.timeout(30000),headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',Authorization:'Bearer '+token,'Content-Type':'application/json'}});
@@ -29,8 +31,10 @@ function connect({repo,token,branch='github-data',fetch:transport=globalThis.fet
   // Сначала собрать номера: закрытие Issue во время пагинации сдвигает следующие страницы.
   const selected=[];
   for(let page=1;page<=100;page++){
-   const rows=await repository.api('/issues?state=open&sort=created&direction=asc&per_page=100&page='+page);
-   selected.push(...rows.filter(i=>!i.pull_request&&i.title==='sverka-command-v1'));
+   // Фильтр GitHub сокращает очередь до доверенного отправителя. Повторная
+   // проверка ответа не позволяет изменять чужую задачу даже при ошибке API.
+   const rows=await repository.api('/issues?state=open&sort=created&direction=asc&creator='+encodeURIComponent(author)+'&per_page=100&page='+page);
+   selected.push(...rows.filter(i=>!i.pull_request&&i.title==='sverka-command-v1'&&typeof i.user?.login==='string'&&i.user.login.toLowerCase()===author.toLowerCase()));
    if(rows.length<100||selected.length>=20){yield*selected.slice(0,20);return;}
   }
   throw P.error('QUEUE_SCAN_LIMIT');

@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   process:
-    if: vars.SVERKA_GITHUB_STORAGE_ENABLED == 'true' && (github.event_name != 'issues' || github.event.issue.title == 'sverka-command-v1')
+    if: vars.SVERKA_GITHUB_STORAGE_ENABLED == 'true' && (github.event_name != 'issues' || (github.event.issue.title == 'sverka-command-v1' && github.event.issue.user.login == (vars.SVERKA_INBOX_AUTHOR || github.repository_owner)))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -39,6 +39,7 @@ jobs:
         env:
           SVERKA_GITHUB_STORAGE_ENABLED: ${{ vars.SVERKA_GITHUB_STORAGE_ENABLED }}
           SVERKA_STORE: ${{ vars.SVERKA_STORE }}
+          SVERKA_INBOX_AUTHOR: ${{ vars.SVERKA_INBOX_AUTHOR || github.repository_owner }}
           SVERKA_STATE_KEY: ${{ secrets.SVERKA_STATE_KEY }}
           SVERKA_BROKER_PRIVATE_KEY: ${{ secrets.SVERKA_BROKER_PRIVATE_KEY }}
           SVERKA_INBOX_TOKEN: ${{ secrets.SVERKA_INBOX_TOKEN }}

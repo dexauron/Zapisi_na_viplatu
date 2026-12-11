@@ -1,7 +1,29 @@
 // Приложение сотрудников магазина и администратора
-(function () {
+(async function () {
   const A = window.App;
   const sb = A.sb;
+  const appScript = document.currentScript?.src || new URL('assets/app.js', document.baseURI).href;
+  // Старая HTML-оболочка из кэша ещё не знает новых файлов. Загружаем их
+  // с версией текущего app.js до запуска экранов и восстановления очереди.
+  if (!window.RecordRepository || !window.RecordService) {
+    const source = new URL(appScript);
+    try {
+      await Promise.all([['./repositories/records.js', 'RecordRepository'], ['./services/records.js', 'RecordService']]
+        .filter(([, name]) => !window[name]).map(([filename]) => new Promise((resolve, reject) => {
+          const script = document.createElement('script'), url = new URL(filename, source);
+          url.search = source.search; script.src = url.href;
+          script.onload = resolve; script.onerror = reject; document.head.append(script);
+        })));
+      if (!window.RecordRepository || !window.RecordService) throw new Error('UI_MODULE_MISSING');
+    } catch {
+      const message = 'Не удалось загрузить обновление. Проверьте связь и обновите страницу.';
+      document.getElementById('boot')?.classList.add('hidden');
+      const error = document.getElementById('boot-error');
+      if (error) { error.hidden = false; error.querySelector('p').textContent = message; }
+      else A.toast(message, true);
+      return;
+    }
+  }
   const $ = (id) => document.getElementById(id);
   const E = A.esc;
   const STAFF_DOMAIN = 'staff.zapisi.app', REP_DOMAIN = 'rep.zapisi.app';
@@ -118,11 +140,12 @@
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('network timeout')), ms); });
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
   }
-  let bootWork = null;
+  let bootWork = null, bootGeneration = 0, accountGeneration = 0;
   function boot() {
-    if (bootWork) return bootWork;
-    const work = bootSession(); bootWork = work;
-    work.finally(() => { if (bootWork === work) bootWork = null; }).catch(() => {});
+    if (bootWork && bootGeneration === accountGeneration) return bootWork;
+    const work = bootSession(); bootWork = work; bootGeneration = accountGeneration;
+    $('boot').dataset.loading = 'true';
+    work.finally(() => { if (bootWork === work) { bootWork = null; delete $('boot').dataset.loading; } }).catch(() => {});
     return work;
   }
   async function bootSession() {
@@ -130,18 +153,28 @@
     $('boot').classList.remove('hidden');
     const remembered = storedAccount();
     useAccount(remembered);
+    const generation = accountGeneration;
     if (!navigator.onLine) {
       if (cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); return; }
       if (remembered) return showRememberedConnectionError();
       return showLogin('Нет сети. Подключитесь к интернету, чтобы войти.');
     }
 
+    // Медленный ответ ещё не означает обрыв связи. Продолжаем тот же запрос,
+    // а свою прежнюю копию показываем с пометкой до окончания проверки входа.
+    const slow = setTimeout(() => {
+      if (generation !== accountGeneration) return;
+      if (remembered && cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); }
+      else showBootWaiting();
+    }, 6000);
     let session, sessionError;
     try {
-      const result = await withTimeout(sb.auth.getSession(), 6000);
+      const result = await sb.auth.getSession();
       session = result.data.session;
       sessionError = result.error;
     } catch (error) { sessionError = error; }
+    finally { clearTimeout(slow); }
+    if (generation !== accountGeneration) return;
     if (!session) {
       if (sessionError && remembered && remembered === storedAccount() && isNetErr(sessionError)) {
         useAccount(remembered);
@@ -188,9 +221,24 @@
     $('boot').classList.add('hidden');
     $('login').classList.add('hidden');
     const box = $('boot-error');
+    box.dataset.phase = 'connection';
     box.querySelector('h1').textContent = 'Вход сохранён';
     box.querySelector('p').textContent = 'Не удалось восстановить связь. Программа повторит загрузку автоматически, вход сохранён.';
+    connectionAction(box);
     box.hidden = false;
+  }
+  function showBootWaiting() {
+    $('boot').classList.add('hidden');
+    const box = $('boot-error');
+    box.dataset.phase = 'waiting';
+    box.querySelector('h1').textContent = 'Загружаем данные…';
+    box.querySelector('p').textContent = 'Ответ ещё ожидается. Программа продолжает проверять вход и загружать данные. Подождите или проверьте связь.';
+    connectionAction(box); box.hidden = false;
+  }
+  function connectionAction(box) {
+    if (box.querySelector('[data-boot-netcheck]')) return;
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'btn plain'; button.dataset.bootNetcheck = '';
+    button.textContent = 'Проверить связь'; button.onclick = netCheck; box.append(button);
   }
 
   // Все данные одним запросом (RPC app_bootstrap). true — данные есть (с сервера или из кэша)
@@ -631,7 +679,7 @@
         const r = await write('orders', o ? 'update' : 'insert', o?.id, row, {expectedUpdatedAt:api.expectedUpdatedAt});
         st.orders.sort((a, b) => b.order_date.localeCompare(a.order_date) || (b.created_at || '').localeCompare(a.created_at || ''));
         if (row.store_id) localStorage.setItem('lastStore', row.store_id);
-        api.close(); A.toast((r.pending?'Запрос отправлен':o ? 'Сохранено' : 'Заказ записан') + (r.pending?' · синхронизируется':r.offline ? ' · отправится при появлении сети' : ''));
+        api.close(); A.toast(saveNotice(r, o ? 'Сохранено' : 'Заказ записан'));
         if (st.tab === 'orders') render.body(); else render();
       } catch (e) { api.busy(false); if(e.code==='40001'&&e.latest) A.conflictPanel(api,e); else A.toast(humanError(e), true); }
     }
@@ -940,10 +988,10 @@
         const many = !p ? data1c.filter((d) => picked.has(d.id)) : [];
         if (many.length > 1) {
           // по записи на каждую накладную
-          let off = false, total = 0, done = 0, err = null;
+          let off = false, pending = false, total = 0, done = 0, err = null;
           for (const d of many) {
             const one = { ...pk, amount: Number(d.open_amount), invoice_no: d.in_no || null, doc_id: d.id, payout_date: v('payout_date'), basis: v('basis') || null, comment: v('comment') || null };
-            try { const r = await write('payouts', 'insert', null, one); off = off || r.offline; }
+            try { const r = await write('payouts', 'insert', null, one); off = off || r.offline; pending = pending || r.pending; }
             catch (e) { err = e; break; }
             done++; total += A.toCents(d.open_amount);
             picked.delete(d.id);
@@ -954,14 +1002,14 @@
             api.busy(false); applyPicked(); render();
             return A.toast(`Сохранено ${done} из ${many.length}. ${humanError(err)}`, true);
           }
-          api.close(); A.toast(`Записей: ${done} на ${A.fmtMoney(total / 100)}` + (off ? ' · отправятся при появлении сети' : '')); render();
+          api.close(); A.toast(`Записей: ${done} на ${A.fmtMoney(total / 100)}` + (pending || off ? ' · на устройстве, ожидают подтверждения' : '')); render();
           preset.after?.();
           return;
         }
         const row = { ...pk, amount, invoice_no: v('invoice_no') || null, doc_id: v('doc_id') || null, payout_date: v('payout_date'), basis: v('basis') || null, comment: v('comment') || null };
         const r = await write('payouts', p ? 'update' : 'insert', p?.id, row, {expectedUpdatedAt:api.expectedUpdatedAt});
         st.payouts.sort((a, b) => b.payout_date.localeCompare(a.payout_date));
-        api.close(); A.toast((r.pending?'Запрос отправлен':'Сохранено') + (r.pending?' · синхронизируется':r.offline ? ' · отправится при появлении сети' : '')); render();
+        api.close(); A.toast(saveNotice(r)); render();
         if (row.doc_id && st.unrec?.n > 0 && !p) { st.unrec.n--; st.unrec.sum = Math.max(0, st.unrec.sum - amount); }
         preset.after?.();
       } catch (e) { api.busy(false); if(e.code==='40001'&&e.latest) A.conflictPanel(api,e); else A.toast(humanError(e), true); }
@@ -1409,7 +1457,9 @@
         Safari → «Поделиться» → «На экран Домой». Приложение откроется без адресной строки, как обычное.</div></div></div></div>`;
     }
     html += `<div class="section-h"><span>Связь</span></div><div class="list"><button class="cell action" id="netcheck">Проверить связь</button></div>
-      <div class="footer-note">Проверьте доступность сайта и хранилища, если данные не обновляются.</div>`;
+      <div class="footer-note">Проверьте доступность сайта и хранилища, если данные не обновляются.</div>
+      <p class="footer-note"><a href="recovery.html">Скачать сохранённые записи в Excel</a></p>
+      <p class="footer-note"><a href="data.html">Как хранятся данные</a></p>`;
     html += `<div class="section-h"><span>Оформление</span></div><div class="segmented" id="theme">${[['light', 'Светлое'], ['dark', 'Тёмное'], ['auto', 'Как в системе']]
       .map(([k, l]) => `<button data-k="${k}" class="${A.getTheme() === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="section-h"><span>Размер текста</span></div><div class="segmented" id="fz">${[['n', 'Обычный'], ['l', 'Крупный'], ['xl', 'Очень крупный']]
@@ -1447,6 +1497,7 @@
   const isNetErr = (e) => !navigator.onLine || e?.retryable === true || e?.status === 0 || e?.name === 'AbortError' ||
     /Failed to fetch|NetworkError|Load failed|network|fetch|AbortError|aborted/i.test(e?.message || String(e || ''));
   let accountId = null, queue = [], queueBlocked = false, queueWork = Promise.resolve();
+  let cacheWriteFailed = false, cacheCopyExists = false, cacheCopyAt = null;
   const queueKey = (owner) => `${QKEY}:${sb.auth.storageKey}:${owner}`;
   function readQueue(key) {
     try {
@@ -1483,6 +1534,7 @@
   }
   function useAccount(owner) {
     if (owner === accountId) return;
+    accountGeneration++;
     resetRange(); findController?.abort(); findSeq++; invoiceSearchCache.clear();
     if (accountId) {
       A.dismissOverlays();
@@ -1492,7 +1544,8 @@
       st.tab = 'payouts';
       st.one = { stats: null, rows: null, view: 'reps', flt: 'all', limit: 150, seq: st.one.seq + 1 };
     }
-    accountId = owner; st.me = null; queue = []; queueBlocked = false;
+    accountId = owner; st.me = null; st.lastSync = null; queue = []; queueBlocked = false;
+    cacheWriteFailed = false; cacheCopyExists = false; cacheCopyAt = null; offlineBar();
     clearTimeout(preferenceTimer); st.workbenchLoaded = false; st.workspace = {}; st.favorites = []; st.scroll = {}; st.workFilter = {}; st.tableMode = {};
     st.q = { orders: '', payouts: '', dir: '' }; st.seg = { today: 'today', orders: 'wait', payouts: 'to_pay', dir: 'reps' }; st.per = { orders: A.period('week'), payouts: A.period('month'), one: A.period('month'), hist: A.period('week') };
     if (!owner) return;
@@ -1529,26 +1582,12 @@
   const cacheMatches = (cache) => accountId && cache?.me?.user_id === accountId &&
     (!cache.project || cache.project === sb.auth.storageKey);
 
-  async function send(w, owner, {background=false}={}) {
-    const { data: { session }, error: sessionError } = await sb.auth.getSession();
-    if (sessionError) throw sessionError;
-    if (session?.user.id !== owner || owner !== accountId) throw new Error('Сессия изменилась. Войдите в ту же учётную запись.');
-    const bearer = `Bearer ${session.access_token}`;
-    let q;
-    if (w.op === 'insert') q = sb.from(w.table).insert({ ...w.row, id: w.id }).select().single();
-    else if (w.op === 'update') q = sb.from(w.table).update(w.row).eq('id', w.id).select().single();
-    else q = sb.from(w.table).delete().eq('id', w.id);
-    if (w.op === 'update' && w.expectedUpdatedAt) q = q.eq('updated_at', w.expectedUpdatedAt);
-    if(background&&sb.optimisticWrites&&['insert','update'].includes(w.op)&&!Object.hasOwn(w.row,'status')&&!(w.table==='payouts'&&listOf(w.table).find(r=>r.id===w.id)?.status==='paid'))q.background();
-    const { data, error } = await q.setHeader('Authorization', bearer);
-    if (error && w.op === 'insert' && error.code === '23505') {
-      const existing = await sb.from(w.table).select('*').eq('id', w.id).single().setHeader('Authorization', bearer);
-      if (existing.data) return existing.data; // тот же запрос уже сохранён
-    }
-    if (error && w.op === 'update' && error.code === 'PGRST116') { const latest = await sb.from(w.table).select('*').eq('id',w.id).maybeSingle(); if(latest.data) throw Object.assign(new Error('Запись уже изменена другим сотрудником'),{code:'40001',latest:latest.data,attempted:w.row}); throw new Error('Запись больше недоступна. Обновите список.'); }
-    if (error) throw error;
-    return data;
-  }
+  const records = new window.RecordService.Records({
+    repository: window.RecordRepository.create(sb),
+    currentOwner: () => accountId,
+    record: (table, id) => listOf(table).find(row => row.id === id),
+  });
+  const send = (w, owner, options) => records.send(w, owner, options);
   // Местное отражение изменения (до ответа сервера или без сети)
   function applyLocal(w, pending) {
     const list = listOf(w.table);
@@ -1572,6 +1611,9 @@
     if (row) { Object.assign(row, data); delete row._pending; }
     else list.unshift(data);
   }
+  const saveNotice = (r, confirmed = 'Сохранено') => r.local || r.offline
+    ? 'На устройстве · ожидает подтверждения общей базы'
+    : r.pending ? 'Запрос отправлен · синхронизируется' : confirmed;
   // Записать: сразу на сервер; без сети — в очередь, отправится сама
   async function write(table, op, id, row = {}, options = {}) {
     const owner = accountId;
@@ -1589,7 +1631,7 @@
             if(data?._queued)applyLocal(w,true);else applyServerWrite(w, data);
             cacheSave();
           }
-          return { id: w.id, offline: false, pending:!!data?._queued };
+          return { id: w.id, offline: false, pending:!!data?._queued, local:!!data?._local };
         } catch (e) { if (!isNetErr(e)) throw e; }
       }
       if (queueBlocked || owner !== accountId) throw new Error('Очередь изменений не отправлена. Проверьте связь и обновите список.');
@@ -1607,12 +1649,13 @@
     try { queue = prepareQueue(readQueue(queueKey(owner)) || queue, owner); }
     catch { queueBlocked = true; A.toast('Не удалось сохранить прежние отметки. Освободите место на устройстве', true); return 0; }
     let sent = 0;
-    while (queue.length && navigator.onLine && owner === accountId) {
+    // Передаём небольшими порциями: новая запись не ждёт всю прежнюю очередь.
+    while (sent < 4 && queue.length && navigator.onLine && owner === accountId) {
       const items = queue;
       try {
-        const data = await send(items[0], owner);
+        const data = await send(items[0], owner, {background:true});
         saveQueue(items.slice(1), owner);
-        if (owner === accountId) { applyServerWrite(items[0], data); cacheSave(); queueBlocked = false; }
+        if (owner === accountId) { if(data?._queued)applyLocal(items[0],true);else applyServerWrite(items[0], data); cacheSave(); queueBlocked = false; }
         sent++;
       }
       catch (e) {
@@ -1623,7 +1666,7 @@
         break;
       }
     }
-    if (sent && owner === accountId) A.toast(`Отправлено изменений: ${sent}`);
+    if (sent && owner === accountId && queue.length && !queueBlocked) setTimeout(() => { if(owner===accountId)flush().catch(e=>A.toast(humanError(e),true)); },0);
     return sent;
   }
   function applyQueue() {
@@ -1632,8 +1675,19 @@
   }
   function cacheSave() {
     if (!accountId || st.me?.user_id !== accountId) return;
-    try { localStorage.setItem(CKEY, JSON.stringify({ project: sb.auth.storageKey, historyFrom: loadedFrom, me: st.me, reps: st.reps, stores: st.stores, orders: st.orders, payouts: st.payouts, access: st.access, repUsers: st.repUsers, staff: st.staff, unrec: st.unrec, open1c: st.open1c, dbMb: st.dbMb })); }
-    catch { /* мало места — без кэша */ }
+    try {
+      const savedAt = new Date().toISOString();
+      localStorage.setItem(CKEY, JSON.stringify({ project: sb.auth.storageKey, savedAt, lastSync: st.lastSync || null, historyFrom: loadedFrom, me: st.me, reps: st.reps, stores: st.stores, orders: st.orders, payouts: st.payouts, access: st.access, repUsers: st.repUsers, staff: st.staff, unrec: st.unrec, open1c: st.open1c, dbMb: st.dbMb }));
+      cacheWriteFailed = false; cacheCopyExists = true; cacheCopyAt = savedAt;
+    } catch {
+      cacheWriteFailed = true; cacheCopyExists = false; cacheCopyAt = null;
+      // Прежняя копия остаётся доступной; её дату нельзя выдавать за свежую.
+      try {
+        const saved = JSON.parse(localStorage.getItem(CKEY) || 'null');
+        if (cacheMatches(saved) && saved.me.active === true && ['admin','employee'].includes(saved.me.role)) { cacheCopyExists = true; cacheCopyAt = saved.savedAt || null; }
+      } catch { /* предупреждение сохраняется и при отказе чтения */ }
+    }
+    offlineBar(); return !cacheWriteFailed;
   }
   function cacheLoad() {
     try {
@@ -1647,13 +1701,18 @@
   // Полоска «нет сети»
   function offlineBar() {
     let bar = $('offline');
-    if (!bar) { bar = document.createElement('div'); bar.id = 'offline'; bar.className = 'offline-bar'; document.body.append(bar); }
+    if (!bar) { bar = document.createElement('div'); bar.id = 'offline'; bar.className = 'offline-bar'; bar.setAttribute('role','status'); document.body.append(bar); }
     const off = !navigator.onLine, n = queue.length;
     const reviews = payoutReviews().length;
-    bar.textContent = off ? (n ? `Нет сети · не отправлено: ${n}. Отправится само` : 'Нет сети · показаны сохранённые данные')
+    const connection = off ? (n ? `Нет сети · не отправлено: ${n}. Отправится само` : cacheWriteFailed && !cacheCopyExists ? 'Нет сети · показаны данные открытого экрана' : 'Нет сети · показаны сохранённые данные')
       : n ? (queueBlocked ? `Не удалось отправить изменений: ${n}` : `Ожидают отправки: ${n}`) : reviews ? `Проверить прежние отметки выдачи: ${reviews}` : st.cacheStale ? 'Показаны сохранённые данные · обновите перед сверкой' : '';
+    const stamp = cacheWriteFailed && cacheCopyAt && Number.isFinite(Date.parse(cacheCopyAt)) ? new Date(cacheCopyAt).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}) : 'дата неизвестна';
+    const copy = !cacheWriteFailed ? '' : cacheCopyExists
+      ? `Копия на устройстве не обновлена. Аварийный Excel использует прежнюю копию: ${stamp}. Освободите место и повторите обновление`
+      : 'Копия на устройстве не сохранена. Аварийный Excel пока недоступен. Освободите место и повторите обновление';
+    bar.textContent = [connection, copy].filter(Boolean).join(' · ');
     bar.onclick = reviews && isAdmin() ? payoutQueueReview : st.cacheStale ? () => updates.tick(true) : null;
-    bar.classList.toggle('show', !!(st.me && (off || n || reviews || st.cacheStale)));
+    bar.classList.toggle('show', !!(st.me && (off || n || reviews || st.cacheStale || cacheWriteFailed)));
   }
   window.addEventListener('online', async () => { offlineBar(); if (!st.me && storedAccount()) { await boot(); return; } await refresh(true); offlineBar(); });
   window.addEventListener('offline', offlineBar);
@@ -2043,9 +2102,9 @@
     upload: SVG('M11 16V7.8l-3.6 3.6L6 10l6-6 6 6-1.4 1.4L13 7.8V16h-2Zm-7 2h16v2H4v-2Z'),
     xls: SVG('M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 2v4h6V5H5Zm8 0v4h6V5h-6Zm-8 6v8h6v-8H5Zm8 0v8h6v-8h-6Z'),
   };
-  const lateOrders = () => st.orders.filter((o) => o.status === 'ordered' && o.expected_date && o.expected_date < A.today());
+  const lateOrders = () => { const t=A.today(); return st.orders.filter((o) => o.status === 'ordered' && o.expected_date && o.expected_date < t); };
   const ordersOn = (d) => st.orders.filter((o) => o.status === 'ordered' && o.expected_date === d);
-  const duePayouts = () => (isAdmin() ? st.payouts.filter((p) => p.status !== 'paid' && p.payout_date <= A.today()) : []);
+  const duePayouts = () => { const t=A.today(); return isAdmin() ? st.payouts.filter((p) => p.status !== 'paid' && p.payout_date <= t) : []; };
   const payoutsOn = (d) => (isAdmin() ? st.payouts.filter((p) => p.payout_date === d) : []);
   function badgeCount() { return st.me ? lateOrders().length + ordersOn(A.today()).length + duePayouts().length : 0; }
   const weekday = (d) => { const x = new Date(d + 'T12:00:00').toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }); return x[0].toUpperCase() + x.slice(1); };
@@ -2307,7 +2366,6 @@
 
   // ---------- загрузка справочника представителей из 1С ----------
   const loadXLSX = () => A.loadXLSX();
-  const appScript = document.currentScript.src;
   function read1CFile(file) {
     const url = new URL('import1c-worker.js', appScript);
     url.search = new URL(appScript).search;
@@ -2968,7 +3026,10 @@
   $('nav-attention').onclick=openAttention;$('nav-operations').onclick=A.openOperations;
 
   // ---------- офлайн-оболочка ----------
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    const register=()=>{const url=new URL('../sw.js',appScript);url.search=new URL(appScript).search;navigator.serviceWorker.register(url.href).catch(()=>{});};
+    if(document.readyState==='complete')register();else window.addEventListener('load',register,{once:true});
+  }
 
   // ---------- старт ----------
   sb.auth.onAuthStateChange((ev, session) => {

@@ -22,8 +22,8 @@ test('Страницы очереди собираются до закрытия
  const calls=[];const api=connect({repo:'example/test',token:'test-token',fetch:async(url,options)=>{
   calls.push(url);
   if(options.method==='PATCH')return response({});
-  if(url.endsWith('page=1'))return response(Array.from({length:100},(_,i)=>({number:i+1,title:i===99?'sverka-command-v1':'Обычная задача'})));
-  return response([{number:101,title:'sverka-command-v1'}]);
+  if(url.endsWith('page=1'))return response(Array.from({length:100},(_,i)=>({number:i+1,title:i===99?'sverka-command-v1':'Обычная задача',user:{login:'example'}})));
+  return response([{number:101,title:'sverka-command-v1',user:{login:'example'}}]);
  }});
  const selected=[];for await(const issue of api.list()){selected.push(issue.number);await api.close(issue.number);}
  assert.deepEqual(selected,[100,101]);assert.ok(calls[1].endsWith('page=2'));assert.ok(calls[2].endsWith('/issues/100'));

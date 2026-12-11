@@ -37,7 +37,7 @@ class Session{
  emit(event){for(const listener of this.listeners){try{listener(event,this.info());}catch{}}}
  deadline(){return this.lifetimeMs===null?null:this.now()+this.lifetimeMs;}
  info(){const c=this.current;if(!c||c.expiresAt!==null&&this.now()>=c.expiresAt)return null;return {user:clone(c.identity.user),actor:c.profile.id,expiresAt:c.expiresAt,epoch:c.profile.epoch};}
- signOut(){const old=this.current;this.generation++;this.current=null;old?.reader.close();if(old)this.emit('SIGNED_OUT');}
+ signOut({notify=true}={}){const old=this.current;this.generation++;this.current=null;old?.reader.close();if(old&&notify)this.emit('SIGNED_OUT');}
  async signIn(login,password){
   this.signOut();const generation=this.generation;let reader;
   try{

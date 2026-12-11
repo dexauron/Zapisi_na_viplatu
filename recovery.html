@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Скачать сохранённые записи — Сверка</title>
+  <style>:root{--bg:#f5f7fa;--label:#182230;--blue:#1762d5;--on-blue:#fff;--focus:#337fee}body{font:17px/1.5 system-ui,sans-serif;max-width:680px;margin:32px auto;padding:0 20px;color:var(--label);background:var(--bg)}h1{font-size:28px;line-height:1.2}button{font:inherit;padding:14px 18px;border:0;border-radius:12px;background:var(--blue);color:var(--on-blue);cursor:pointer}button:disabled{opacity:.55}a{color:var(--blue)}button:focus-visible,a:focus-visible{outline:3px solid var(--focus);outline-offset:3px}#recovery-status,#recovery-result{overflow-wrap:anywhere}details{margin-top:24px}summary{cursor:pointer;min-height:44px}</style>
+</head>
+<body>
+<main>
+  <a href="app.html">← Сверка</a>
+  <h1>Скачать сохранённые записи</h1>
+  <p>Эта страница работает отдельно от основного приложения. Она выгружает доступную копию с этого устройства, даже если общая база не отвечает.</p>
+  <p id="recovery-status" role="status">Проверяем сохранённую копию…</p>
+  <button type="button" id="recovery-download" disabled>Скачать записи в Excel</button>
+  <p id="recovery-result" role="status"></p>
+  <p><a id="recovery-retry" href="recovery.html" hidden>Повторить загрузку страницы</a></p>
+  <details><summary>Что войдёт в файл и как сохранить доступ</summary>
+  <p>В файле указаны даты копии и неподтверждённые изменения. Записи, которые не загружались на это устройство, могут отсутствовать. Файл не заменяет полную резервную копию.</p>
+  <p>Сохраните ссылку на эту страницу в закладки. Для первого открытия нужна сеть. После подготовки страницы браузером она доступна без сети, пока сохранены данные сайта. Не очищайте данные браузера до выгрузки.</p>
+  </details>
+  <p><a href="data.html">Как хранятся данные</a></p>
+  <noscript>Для чтения сохранённой копии включите JavaScript в браузере.</noscript>
+</main>
+<script>
+  (()=>{
+    let timer;
+    const fail=message=>{clearTimeout(timer);document.getElementById('recovery-status').textContent=message||'Не удалось загрузить страницу выгрузки. Проверьте связь и повторите загрузку. Не очищайте данные сайта: на устройстве остаётся сохранённая копия.';document.getElementById('recovery-download').disabled=true;document.getElementById('recovery-retry').hidden=false;};
+    window.RecoveryBoot={fail,ready:()=>{clearTimeout(timer);document.getElementById('recovery-retry').hidden=true;}};
+    window.addEventListener('error',event=>{if(event.target?.tagName==='SCRIPT')fail();},true);
+    timer=setTimeout(()=>fail('Чтение сохранённой копии занимает слишком много времени. Повторите загрузку страницы. Не очищайте данные сайта.'),15000);
+  })();
+</script>
+<script src="assets/config.js"></script>
+<script src="assets/github/protocol.js"></script>
+<script src="assets/github/storage.js"></script>
+<script src="assets/repositories/recovery.js"></script>
+<script src="assets/services/recovery.js"></script>
+<script src="assets/services/excel.js"></script>
+<script src="assets/recovery.js"></script>
+</body>
+</html>

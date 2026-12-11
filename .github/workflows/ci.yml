@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: 22
       - name: Синтаксис JS
-        run: for f in assets/*.js assets/github/*.js assets/github/*.mjs assets/github/*.cjs scripts/github/*.cjs; do node --check "$f"; done
+        run: for f in assets/*.js assets/github/*.js assets/github/*.mjs assets/github/*.cjs assets/services/*.js assets/repositories/*.js scripts/github/*.cjs scripts/github/services/*.cjs scripts/github/repositories/*.cjs; do node --check "$f"; done
       - name: Зависимости обработчика
         run: npm ci --prefix scripts/github --ignore-scripts
       - name: Зависимости проверок экранов
@@ -52,7 +52,7 @@ jobs:
           node tests/ui-design-refresh.cjs
       - name: Все подключённые файлы существуют, ключей в коде нет
         run: |
-          for page in index.html app.html list.html; do
+          for page in index.html app.html list.html data.html recovery.html; do
             grep -oE '(src|href)="[^":#]+"' "$page" | cut -d'"' -f2 | while read -r f; do
               [ "$f" = "assets/config.js" ] && continue
               [ -e "$f" ] || { echo "::error::$page ссылается на отсутствующий $f"; exit 1; }

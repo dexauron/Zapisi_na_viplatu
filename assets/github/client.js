@@ -19,7 +19,7 @@ async function uploadBytes(operation,{compress=true}={}){
 function human(error){
  const code=error?.code||'';
  const labels={IMPORT_ALREADY_PENDING:'Предыдущая загрузка ещё не завершена. Продолжите её в окне загрузки',IMPORT_LOCK_UNAVAILABLE:'Браузер не поддерживает безопасное продолжение импорта. Обновите браузер',IMPORT_ROW_TOO_LARGE:'В выгрузке слишком большая строка. Проверьте файл',IMPORT_REJECTED:'Загрузка отклонена. Проверьте файл перед повторной загрузкой',LOCAL_READ_TIMEOUT:'Расчёт занял слишком много времени. Повторите загрузку',FILE_TYPE_NOT_ALLOWED:'Поддерживаются PDF, фото, Excel, TXT и CSV. Проверьте формат файла',INVALID_FILE:'Не удалось прочитать файл',FILE_LIMIT:'В одной карточке можно хранить до 20 файлов',FILE_STORAGE_LIMIT:'Достигнут общий объём вложений 50 МБ. Обратитесь к администратору',WORKSPACE_LIMIT:'Достигнут объём обсуждений. Обратитесь к администратору',INVALID_COMMENT:'Комментарий: от 1 до 4000 символов',PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
- Object.assign(labels,{INVALID_RECEIPT:'Не удалось проверить подтверждение сохранения. Запрос оставлен для проверки.',PENDING_NOT_FOUND:'Не найдена локальная запись запроса. Проверьте результат в «Сохранение изменений».'});
+ Object.assign(labels,{INVALID_RECEIPT:'Не удалось проверить подтверждение сохранения. Запрос оставлен для проверки.',PENDING_NOT_FOUND:'Не найдена локальная запись запроса. Проверьте результат в «Сохранение изменений».',LOCAL_REQUEST_DAMAGED:'На устройстве есть повреждённый запрос. Он оставлен для проверки; остальные записи продолжают сохраняться. Не очищайте данные сайта.'});
  const retryable=root.SverkaGitSession?.isTemporaryReadError?.(error)===true;
  return {...error,code,...(retryable?{retryable:true}:{}),message:labels[code]||(retryable?'Нет связи с хранилищем. Повторите после восстановления подключения':error?.message)||code||'Не удалось выполнить действие'};
 }
@@ -36,7 +36,7 @@ class Query{
  limit(n){this.operation.limit=n;return this;}
  range(from,to){this.operation.offset=from;this.operation.limit=to-from+1;return this;}
  single(){this.operation.single=true;return this;}maybeSingle(){this.operation.maybeSingle=true;return this;}
- background(){this.backgroundSave=true;return this;}
+ background({local=false}={}){this.backgroundSave=local?'local':true;return this;}
  abortSignal(signal){this.signal=signal;return this;}
  setHeader(name,value){if(name.toLowerCase()==='authorization')this.authorization=value;return this;}
  then(ok,bad){
@@ -127,7 +127,13 @@ class Client{
      if(this.session.info()?.user?.id!==saved.user.id)throw P.error('SESSION_CHANGED');
     }else return {data:{session:null},error:null};
     this.checkAuth(generation);await this.configure(generation);this.checkAuth(generation);await this.persist(generation);this.checkAuth(generation);this.monitor();return {data:{session:this.publicSession()},error:null};
-   }catch(e){if(generation===this.generation)this.session.signOut();return {data:{session:null},error:human(e)};}
+   }catch(e){
+    // Временный сбой настройки не равен ручному выходу: иначе экран сбросит
+    // владельца и перестанет повторять восстановление сохранённого входа.
+    // Незавершённый сеанс и ключи закрываются и при таком сбое.
+    if(generation===this.generation)this.session.signOut({notify:!root.SverkaGitSession?.isTemporaryReadError?.(e)});
+    return {data:{session:null},error:human(e)};
+   }
   })();this.resuming=task;
   try{return await task;}finally{if(this.resuming===task)this.resuming=null;}
  }
@@ -160,7 +166,7 @@ class Client{
  }
  async read(operation){
   const c=this.session.require();
-  if(operation.type==='rpc'&&['app_bootstrap','my_rep_data','get_rep_data','get_payout_schedule'].includes(operation.name)){const data=await this.session.refresh();await this.cleanCompleted();return data;}
+  if(operation.type==='rpc'&&['app_bootstrap','my_rep_data','get_rep_data','get_payout_schedule'].includes(operation.name)){const data=await this.session.refresh();this.scheduleCompletedCleanup();return data;}
   if(operation.type==='rpc'&&operation.name==='shared_link_token')return (await this.session.refresh()).github?.sharedLinkToken||null;
   if(operation.type==='rpc'&&Object.keys(operation.args||{}).length===0&&['summary_stats','open_invoices','get_debt_check'].includes(operation.name)){
    const bootstrap=await this.session.refresh(),cached=bootstrap.github;
@@ -203,6 +209,9 @@ class Client{
  }
  async queue({refresh=true}={}){const {current,queue}=await this.provider.binding({refresh});return {current,queue};}
  status(message,error=false){
+  for(const [state,warning] of [[this.damagedRequests,human(P.error('LOCAL_REQUEST_DAMAGED')).message],[this.unrecordedRejections,'Отклонённая правка сохранена на устройстве, но журнал недоступен. Не очищайте данные сайта; проверьте «Сохранение изменений».']]){
+   if(state&&state.generation===this.generation&&state.actor===this.session.current?.profile.id&&state.keys.size){if(!message?.includes(warning))message=message?message+' '+warning:warning;error=true;}
+  }
   if(!message&&this.config.GITHUB_PREVIEW)message='Проверка переноса · просмотр данных, сохранение пока отключено';
   let bar=document.getElementById('github-status');if(!bar){bar=document.createElement('div');bar.id='github-status';bar.className='github-status';bar.setAttribute('role','status');document.body.append(bar);}
   bar.textContent=message;bar.classList.toggle('show',!!message);bar.classList.toggle('warn',error);
@@ -235,7 +244,11 @@ class Client{
   if(this.config.GITHUB_PREVIEW)throw P.error('PREVIEW_READ_ONLY');
   const fingerprint=await P.hash(operation),key='sverka-github-request:'+this.store+':'+current.profile.id+':'+fingerprint;
   this.checkAuth(generation,current);
-  if(this.activeWork.has(key))return this.activeWork.get(key);
+  if(this.activeWork.has(key)){
+   const result=await this.activeWork.get(key);
+   this.checkAuth(generation,current);
+   return result?._queued&&!background?this.mutate(operation,current,{retain}):result;
+  }
   const execute=async()=>{
    this.checkAuth(generation,current);
    if(!this.transport.token)throw P.error('INBOX_NOT_CONFIGURED');
@@ -256,7 +269,7 @@ class Client{
    }
    this.checkAuth(generation,current);
    request.uiId ||= crypto.randomUUID();request.createdAt ||= new Date().toISOString();request.label ||= this.operationLabel(operation);
-   if(request.status==='rejected'){await this.clearRejected(key,request);throw request.error;}
+   if(request.status==='rejected'){await this.clearRejected(key,request,current,generation);throw request.error;}
    const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
    if(retain)request.retain=true;
    return this.finishRequest(key,fingerprint,request,current,save,{background});
@@ -276,22 +289,40 @@ class Client{
    try{await this.provider.acknowledge(request.parts[i]);}catch{}
   }
   this.checkAuth(generation,current);
-  if(!request.final){request.final=(await this.provider.prepare(request.operation)).id;await save();}
+  if(!request.final){request.final=(await this.provider.prepare(request.operation,{refresh:background!=='local'})).id;await save();}
   this.checkAuth(generation,current);
+  // К этому моменту намерение и UUID уже сохранены на устройстве. Сеть и
+  // очередь GitHub не держат кнопку; сервер по-прежнему проверит права при отправке.
+  if(background==='local'){setTimeout(()=>{if(this.session.current===current)Promise.resolve(this.monitor()).catch(e=>this.status(human(e).message,true));},0);return {_queued:true,_local:true};}
   await this.provider.dispatch(request.final);this.checkAuth(generation,current);
   if(background)return {_queued:true};
   try{
    const result=await this.wait(request.final,current);this.checkAuth(generation,current);
    request.status='confirmed';request.result=result;await save();await this.recordOperation(request,'confirmed');if(!request.retain)this.completed.set(key,request.final);
    return result;
-  }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.recordOperation(request,'rejected');await this.clearRejected(key,request);}throw e;}
+  }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.clearRejected(key,request,current,generation);}throw e;}
+ }
+ async localRequest(key,fingerprint,current,generation=this.generation){
+  try{
+   const raw=localStorage.getItem(key);if(!raw){this.damagedRequests?.keys.delete(key);this.unrecordedRejections?.keys.delete(key);return null;}
+   const request=await P.openKey(JSON.parse(raw),current.profile.readKey,{format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint});
+   this.checkAuth(generation,current);
+   if(!request||typeof request!=='object'||Array.isArray(request))throw P.error('INVALID_LOCAL_REQUEST');
+   if(this.damagedRequests&&this.damagedRequests.generation===generation&&this.damagedRequests.actor===current.profile.id)this.damagedRequests.keys.delete(key);
+   return request;
+  }catch(e){
+   // Смена входа отменяет чтение; повреждение одной записи не блокирует все остальные.
+   this.checkAuth(generation,current);
+   if(!this.damagedRequests||this.damagedRequests.generation!==generation||this.damagedRequests.actor!==current.profile.id)this.damagedRequests={generation,actor:current.profile.id,keys:new Set()};
+   this.damagedRequests.keys.add(key);this.status(human(P.error('LOCAL_REQUEST_DAMAGED')).message,true);return null;
+  }
  }
  async optimisticWrites(){
   const generation=this.generation,current=await this.ensure(),out=[],prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
   for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(!key?.startsWith(prefix))continue;const fingerprint=key.slice(prefix.length),raw=localStorage.getItem(key);if(!raw)continue;
-   const request=await P.openKey(JSON.parse(raw),current.profile.readKey,{format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint});this.checkAuth(generation,current);
+   const request=await this.localRequest(key,fingerprint,current,generation);if(!request)continue;
    const op=request.operation;if(request.status==='confirmed'||request.status==='rejected'||!request.final||!op||op.type!=='table'||!['orders','payouts'].includes(op.table)||!['insert','update'].includes(op.action)||Object.hasOwn(op.row||{},'status'))continue;
-   const id=op.action==='insert'?op.row.id:op.filters?.find(f=>f.column==='id'&&f.op==='eq')?.value;if(!id)continue;out.push({table:op.table,op:op.action,id,row:clone(op.row)});
+   const id=op.action==='insert'?op.row?.id:op.filters?.find(f=>f.column==='id'&&f.op==='eq')?.value;if(!id||!op.row)continue;out.push({table:op.table,op:op.action,id,row:clone(op.row)});
   }return out;
  }
  async reconcileMany(reps){
@@ -323,19 +354,45 @@ class Client{
  async workspace(input){
   try{const generation=this.generation,operation={type:'workspace',input:JSON.parse(JSON.stringify(input))},current=await this.ensure();this.checkAuth(generation,current);return {data:await this.mutate(operation,current),error:null};}catch(e){return {data:null,error:human(e)};}
  }
- async clearRejected(key,request){
+ async clearRejected(key,request,current=this.session.current,generation=this.generation){
+  this.checkAuth(generation,current);
   if(request.status!=='rejected')throw P.error('COMMAND_NOT_FINISHED');
-  // Сам отказ уже проверен; удаление локальной записи не повторяет действие.
-  // Следующее явное нажатие пользователя создаст новый UUID.
-  await this.recordOperation(request,'rejected');
+  // Сначала надёжный журнал. При его отказе исходная шифрованная правка
+  // остаётся на устройстве; монитор повторит запись журнала, а не само действие.
+  const recorded=await this.recordOperation(request,'rejected');this.checkAuth(generation,current);
+  if(!recorded){
+   if(!this.unrecordedRejections||this.unrecordedRejections.generation!==generation||this.unrecordedRejections.actor!==current.profile.id)this.unrecordedRejections={generation,actor:current.profile.id,keys:new Set()};
+   this.unrecordedRejections.keys.add(key);this.status('',true);return false;
+  }
   try{await this.provider.acknowledge(request.final);}catch{}
-  localStorage.removeItem(key);
+  this.checkAuth(generation,current);localStorage.removeItem(key);this.unrecordedRejections?.keys.delete(key);return true;
+ }
+ scheduleCompletedCleanup(){
+  if(!this.completed?.size||this.cleanupTimer||this.cleanupWork)return;
+  const current=this.session.current,generation=this.generation;
+  this.cleanupTimer=setTimeout(()=>{
+   this.cleanupTimer=null;if(this.generation!==generation||this.session.current!==current)return;
+   this.cleanCompleted().catch(()=>{}); // Неудача оставляет исходные запросы для следующего прохода.
+  },0);
  }
  async cleanCompleted(){
-  for(const [key,id] of this.completed){
-   try{await this.provider.acknowledge(id);}catch(e){if(e.code!=='PENDING_NOT_FOUND')continue;}
-   localStorage.removeItem(key);this.completed.delete(key);
-  }
+  if(this.cleanupWork)return this.cleanupWork;
+  const current=this.session.current,generation=this.generation;if(!current)return;
+  const prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
+  const work=(async()=>{
+   for(const [key,id] of [...this.completed].filter(([key])=>key.startsWith(prefix)).slice(0,4)){
+    this.checkAuth(generation,current);
+    try{await this.provider.acknowledge(id);}catch(e){
+     this.checkAuth(generation,current);
+     if(e.code!=='PENDING_NOT_FOUND'){
+      // Неудачные элементы ждут следующего прохода, не заслоняя остальные.
+      if(this.completed.get(key)===id){this.completed.delete(key);this.completed.set(key,id);}continue;
+     }
+    }
+    this.checkAuth(generation,current);localStorage.removeItem(key);this.completed.delete(key);
+   }
+  })();this.cleanupWork=work;
+  try{return await work;}finally{if(this.cleanupWork===work)this.cleanupWork=null;}
  }
  operationLabel(operation){
   if(operation?.type==='import_docs_batch')return 'Импорт документов';
@@ -346,22 +403,22 @@ class Client{
   return (({insert:'Добавление ',update:'Изменение ',delete:'Удаление ',upsert:'Обновление '})[operation?.action]||'Сохранение ')+name;
  }
  async recordOperation(request,status){
-  const store=window.App?.privateStore;if(!store||!this.session.info())return;
-  const current=this.session.current;
+  const store=window.App?.privateStore;if(!store||!this.session.info())return false;
+  const current=this.session.current,generation=this.generation;
   const work=async()=>{
-   if(this.session.current!==current)return;
-   const list=await store.get('operations').catch(()=>[])||[];
-   if(this.session.current!==current)return;
-   const id=request.uiId||request.final;if(!id)return;
+   this.checkAuth(generation,current);
+   const list=await store.get('operations')||[];
+   this.checkAuth(generation,current);
+   const id=request.uiId||request.final;if(!id)return false;
    const old=list.find(x=>x.id===id),operation=request.operation;
    // Учётные данные, содержимое файлов и большие импорты в журнал не дублируются.
    const retry=!!operation&&status==='rejected'&&operation?.type!=='admin'&&operation?.type!=='uploaded'&&!(operation?.type==='workspace'&&operation.input?.action==='file')&&!['40001','ACCESS_DENIED','SESSION_CHANGED','COMMAND_EXPIRED'].includes(request.error?.code)&&P.canonical(operation).length<16000;
    const item={id,createdAt:request.createdAt||old?.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString(),label:request.label||old?.label||this.operationLabel(operation),status,error:request.error?.message||null,done:request.done||0,total:request.parts?.length||0,record:operation?.type==='table'?{table:operation.table,id:operation.row?.id||operation.filters?.find(f=>f.column==='id')?.value}:old?.record||null,...(retry?{retryOperation:operation}:{})};
    await store.set('operations',[item,...list.filter(x=>x.id!==id)].slice(0,100));
-   window.dispatchEvent(new Event('sverka-operations-changed'));
+   this.checkAuth(generation,current);window.dispatchEvent(new Event('sverka-operations-changed'));return true;
   };
   const run=()=>{const next=(this.journalWork||Promise.resolve()).catch(()=>{}).then(work);this.journalWork=next;return next;};
-  try{if(navigator.locks?.request)await navigator.locks.request('sverka-operations:'+this.store+':'+current.identity?.user?.id,run);else await run();}catch{}
+  try{return navigator.locks?.request?await navigator.locks.request('sverka-operations:'+this.store+':'+current.identity?.user?.id,run):await run();}catch{return false;}
  }
  async operations(){
   await this.ensure();const current=this.session.current,list=await window.App?.privateStore?.get('operations').catch(()=>[])||[],prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
@@ -377,7 +434,7 @@ class Client{
   return this.mutate(item.retryOperation,current);
  }
  async monitor(){
-  if(this.checking||this.activeWork.size||!this.session.info()||!navigator.onLine)return;
+  if(this.checking||!this.session.info()||!navigator.onLine)return;
   this.checking=true;
   try{
    // Просмотр локальной очереди не требует перечитывать общую базу. Перед
@@ -385,15 +442,16 @@ class Client{
    const generation=this.generation,current=this.session.current,{queue}=await this.queue({refresh:false});
    const prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
    for(let i=0;i<localStorage.length;i++){
+    if(this.activeWork.size>=4)break;
     const key=localStorage.key(i);if(!key?.startsWith(prefix)||this.activeWork.has(key))continue;
     const fingerprint=key.slice(prefix.length),context={format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint};
-    const request=await P.openKey(JSON.parse(localStorage.getItem(key)),current.profile.readKey,context);
+    const request=await this.localRequest(key,fingerprint,current,generation);if(!request)continue;
     if(request.status==='confirmed'){if(!request.retain)this.completed.set(key,request.final);continue;}
     this.checkAuth(generation,current);
-   if(request.status==='rejected'){this.status(request.error.message,true);await this.clearRejected(key,request);i--;continue;}
+    if(request.status==='rejected'){this.status(request.error.message,true);if(await this.clearRejected(key,request,current,generation))i--;continue;}
     const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
     const work=this.finishRequest(key,fingerprint,request,current,save);this.activeWork.set(key,work);
-    work.then(()=>{if(this.session.current===current&&this.activeWork.size<=1)this.status('');window.dispatchEvent(new Event('sverka-github-confirmed'));}).catch(e=>{this.status(human(e).message,true);window.dispatchEvent(new Event('sverka-github-confirmed'));}).finally(()=>this.activeWork.delete(key));
+    work.then(()=>{if(this.session.current===current&&this.activeWork.size<=1)this.status('');}).catch(e=>{if(this.session.current===current)this.status(human(e).message,true);}).finally(()=>{this.activeWork.delete(key);window.dispatchEvent(new Event('sverka-github-confirmed'));});
    }
    for(const item of queue.list()){
     if(this.waits.has(item.id))continue;
@@ -405,7 +463,8 @@ class Client{
     }else if(!this.activeWork.size)this.status(item.status==='needs_review'?'Проверьте неподтверждённые запросы перед повтором.':'Идёт сохранение в общую базу.');
    }
    if(this.session.current!==current)return;
-   if(!this.importing&&current.bootstrap?.me?.role==='admin'&&root.SverkaGitImportBatch){
+   this.scheduleCompletedCleanup();
+   if(!this.activeWork.size&&!this.importing&&current.bootstrap?.me?.role==='admin'&&root.SverkaGitImportBatch){
     const summary=await this.pendingImport();if(summary?.status==='pending')this.resumeImport().catch(e=>this.status(human(e).message,true));
    }
   }catch{}finally{this.checking=false;}

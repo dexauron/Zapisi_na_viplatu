@@ -140,11 +140,12 @@
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('network timeout')), ms); });
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
   }
-  let bootWork = null;
+  let bootWork = null, bootGeneration = 0, accountGeneration = 0;
   function boot() {
-    if (bootWork) return bootWork;
-    const work = bootSession(); bootWork = work;
-    work.finally(() => { if (bootWork === work) bootWork = null; }).catch(() => {});
+    if (bootWork && bootGeneration === accountGeneration) return bootWork;
+    const work = bootSession(); bootWork = work; bootGeneration = accountGeneration;
+    $('boot').dataset.loading = 'true';
+    work.finally(() => { if (bootWork === work) { bootWork = null; delete $('boot').dataset.loading; } }).catch(() => {});
     return work;
   }
   async function bootSession() {
@@ -152,18 +153,28 @@
     $('boot').classList.remove('hidden');
     const remembered = storedAccount();
     useAccount(remembered);
+    const generation = accountGeneration;
     if (!navigator.onLine) {
       if (cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); return; }
       if (remembered) return showRememberedConnectionError();
       return showLogin('Нет сети. Подключитесь к интернету, чтобы войти.');
     }
 
+    // Медленный ответ ещё не означает обрыв связи. Продолжаем тот же запрос,
+    // а свою прежнюю копию показываем с пометкой до окончания проверки входа.
+    const slow = setTimeout(() => {
+      if (generation !== accountGeneration) return;
+      if (remembered && cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); }
+      else showBootWaiting();
+    }, 6000);
     let session, sessionError;
     try {
-      const result = await withTimeout(sb.auth.getSession(), 6000);
+      const result = await sb.auth.getSession();
       session = result.data.session;
       sessionError = result.error;
     } catch (error) { sessionError = error; }
+    finally { clearTimeout(slow); }
+    if (generation !== accountGeneration) return;
     if (!session) {
       if (sessionError && remembered && remembered === storedAccount() && isNetErr(sessionError)) {
         useAccount(remembered);
@@ -210,9 +221,24 @@
     $('boot').classList.add('hidden');
     $('login').classList.add('hidden');
     const box = $('boot-error');
+    box.dataset.phase = 'connection';
     box.querySelector('h1').textContent = 'Вход сохранён';
     box.querySelector('p').textContent = 'Не удалось восстановить связь. Программа повторит загрузку автоматически, вход сохранён.';
+    connectionAction(box);
     box.hidden = false;
+  }
+  function showBootWaiting() {
+    $('boot').classList.add('hidden');
+    const box = $('boot-error');
+    box.dataset.phase = 'waiting';
+    box.querySelector('h1').textContent = 'Загружаем данные…';
+    box.querySelector('p').textContent = 'Ответ ещё ожидается. Программа продолжает проверять вход и загружать данные. Подождите или проверьте связь.';
+    connectionAction(box); box.hidden = false;
+  }
+  function connectionAction(box) {
+    if (box.querySelector('[data-boot-netcheck]')) return;
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'btn plain'; button.dataset.bootNetcheck = '';
+    button.textContent = 'Проверить связь'; button.onclick = netCheck; box.append(button);
   }
 
   // Все данные одним запросом (RPC app_bootstrap). true — данные есть (с сервера или из кэша)
@@ -1508,6 +1534,7 @@
   }
   function useAccount(owner) {
     if (owner === accountId) return;
+    accountGeneration++;
     resetRange(); findController?.abort(); findSeq++; invoiceSearchCache.clear();
     if (accountId) {
       A.dismissOverlays();

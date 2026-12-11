@@ -53,14 +53,21 @@
 
 <script>
   (() => {
-    function showStartupError() {
+    function showStartupError(fromError = false) {
       if (!document.getElementById('login').classList.contains('hidden') ||
           !document.getElementById('nav').classList.contains('hidden')) return;
+      if (!fromError && document.getElementById('boot').dataset.loading === 'true') return;
       document.getElementById('boot').classList.add('hidden');
-      document.getElementById('boot-error').hidden = false;
+      const box = document.getElementById('boot-error');
+      if (box.dataset.phase) {
+        box.querySelector('h1').textContent = 'Не удалось загрузить «Сверку»';
+        box.querySelector('p').textContent = 'Проверьте подключение к интернету и обновите страницу.';
+        delete box.dataset.phase;
+      }
+      box.hidden = false;
     }
     window.addEventListener('error', (event) => {
-      if (event.target?.tagName === 'SCRIPT' || event.filename) showStartupError();
+      if (event.target?.tagName === 'SCRIPT' || event.filename) showStartupError(true);
     }, true);
     setTimeout(showStartupError, 25000);
   })();

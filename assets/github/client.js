@@ -127,7 +127,13 @@ class Client{
      if(this.session.info()?.user?.id!==saved.user.id)throw P.error('SESSION_CHANGED');
     }else return {data:{session:null},error:null};
     this.checkAuth(generation);await this.configure(generation);this.checkAuth(generation);await this.persist(generation);this.checkAuth(generation);this.monitor();return {data:{session:this.publicSession()},error:null};
-   }catch(e){if(generation===this.generation)this.session.signOut();return {data:{session:null},error:human(e)};}
+   }catch(e){
+    // Временный сбой настройки не равен ручному выходу: иначе экран сбросит
+    // владельца и перестанет повторять восстановление сохранённого входа.
+    // Незавершённый сеанс и ключи закрываются и при таком сбое.
+    if(generation===this.generation)this.session.signOut({notify:!root.SverkaGitSession?.isTemporaryReadError?.(e)});
+    return {data:{session:null},error:human(e)};
+   }
   })();this.resuming=task;
   try{return await task;}finally{if(this.resuming===task)this.resuming=null;}
  }

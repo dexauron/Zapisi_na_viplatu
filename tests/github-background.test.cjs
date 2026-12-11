@@ -56,3 +56,27 @@ test('Одновременная подтверждённая попытка н�
 test('Событие подтверждения освобождает обновление списка после окончания последней записи',async()=>{
  const run=fixture();assert.equal(await run(`(async()=>{const hash=await P.hash(operation),key='sverka-github-request:fixture:fixture-profile:'+hash;values.set(key,JSON.stringify(await P.sealKey({parts:[],done:0,final:'command',operation},current.profile.readKey,{format:'sverka-request-v1',store:'fixture',actor:'fixture-profile',key:hash})));let seen=null;dispatchEvent=e=>{if(e.type==='sverka-github-confirmed')seen=c.activeWork.size;};c.queue=async()=>({queue:{list:()=>[]}});c.finishRequest=async()=>{};await SverkaGitClient.Client.prototype.monitor.call(c);await new Promise(r=>setTimeout(r,0));return seen===0;})()`),true);
 });
+test('Один повреждённый местный запрос не останавливает отправку остальных и остаётся для проверки',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{
+  const prefix='sverka-github-request:fixture:fixture-profile:';values.set(prefix+'damaged','{broken');
+  const hash=await P.hash(operation);values.set(prefix+hash,JSON.stringify(await P.sealKey({parts:[],done:0,final:'same-uuid',operation},current.profile.readKey,{format:'sverka-request-v1',store:'fixture',actor:'fixture-profile',key:hash})));
+  const messages=[];c.status=(message,error)=>messages.push({message,error});c.queue=async()=>({queue:{list:()=>[]}});let sent=0;c.finishRequest=async(k,f,r)=>{if(r.final==='same-uuid')sent++;};
+  await SverkaGitClient.Client.prototype.monitor.call(c);await new Promise(r=>setTimeout(r,0));
+  const isolated=sent===1&&values.get(prefix+'damaged')==='{broken'&&messages.some(m=>m.error&&/поврежд/.test(m.message));
+  let warned=false;const bar={textContent:'',classList:{toggle:(name,on)=>{if(name==='warn')warned=on;}}};globalThis.document={getElementById:()=>bar};
+  SverkaGitClient.Client.prototype.status.call(c,'');return isolated&&warned&&/поврежд/.test(bar.textContent);
+ })()`),true);
+});
+test('Повреждённая ожидающая запись не мешает загрузить доступную базу и остальные местные изменения',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{
+  const prefix='sverka-github-request:fixture:fixture-profile:';values.set(prefix+'damaged','{}');const hash=await P.hash(operation);
+  values.set(prefix+hash,JSON.stringify(await P.sealKey({parts:[],done:0,final:'same-uuid',operation},current.profile.readKey,{format:'sverka-request-v1',store:'fixture',actor:'fixture-profile',key:hash})));
+  const writes=await c.optimisticWrites();return writes.length===1&&writes[0].id==='fixture-order'&&values.get(prefix+'damaged')==='{}';
+ })()`),true);
+});
+test('Смена пользователя во время отказа расшифровки не маскируется как повреждённая запись',async()=>{
+ const run=fixture();assert.equal(await run(`(async()=>{
+  values.set('sverka-github-request:fixture:fixture-profile:damaged','{}');P.openKey=async()=>{c.generation++;throw P.error('DECRYPT_FAILED');};
+  try{await c.optimisticWrites();return false;}catch(e){return e.code==='SESSION_CHANGED';}
+ })()`),true);
+});

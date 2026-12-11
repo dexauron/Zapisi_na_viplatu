@@ -5,11 +5,12 @@ const status=document.getElementById('recovery-status'),button=document.getEleme
 const stamp=value=>value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}):'дата неизвестна';
 let scopeVersion=0,downloadUrl;
 try{
+ if(!window.APP_CONFIG||!window.RecoveryRepository||!window.RecoveryService||!window.ExcelService){window.RecoveryBoot?.fail();return;}
  const service=RecoveryService.create({repository:RecoveryRepository.create({config:window.APP_CONFIG})});
  const authKey=RecoveryRepository.keys(window.APP_CONFIG).auth;
  window.addEventListener('storage',event=>{if(event.key!==null&&event.key!==authKey)return;scopeVersion++;button.disabled=true;document.getElementById('recovery-result').textContent='Учётная запись изменилась. Откройте страницу заново.';if(downloadUrl)URL.revokeObjectURL(downloadUrl);});
  const show=summary=>{status.textContent=`На устройстве: выплат — ${summary.payouts}, заказов — ${summary.orders}. Последнее обновление общей копии: ${stamp(summary.lastSync)}. Копия на устройстве: ${stamp(summary.savedAt)}. История с: ${summary.historyFrom||'неизвестной даты'}. Неподтверждённых записей: ${summary.pending}, команд: ${summary.commands}.`+(summary.warnings.length?' '+summary.warnings.join(' '):'');};
- const first=await service.read();show(first.summary);button.disabled=false;
+ const first=await service.read();show(first.summary);button.disabled=false;window.RecoveryBoot?.ready();
  button.onclick=async()=>{
   const version=scopeVersion;button.disabled=true;document.getElementById('recovery-result').textContent='Готовим файл на устройстве…';
   try{
@@ -22,5 +23,5 @@ try{
   }catch(e){document.getElementById('recovery-result').textContent=e.message;}
   finally{button.disabled=version!==scopeVersion;}
  };
-}catch(e){status.textContent=e.message;}
+}catch(e){if(window.RecoveryBoot)window.RecoveryBoot.fail(e.message);else status.textContent=e.message;}
 })();

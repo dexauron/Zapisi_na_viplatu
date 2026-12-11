@@ -86,3 +86,13 @@ test('Старый интерфейс matches сохраняется для не
   assert.equal(Search.matches('иван', 'Иванов', null), true);
   assert.equal(Search.matches('15000,50', 'Накладная', 15000.5), true);
 });
+test('Поиск точной суммы не тратит время на разбор названий каждой записи',()=>{
+ let reads=0;const rows=Array.from({length:500},(_,i)=>({id:i,amounts:[123.45+i],get names(){reads++;return ['Тестовый представитель '+i];}}));
+ assert.deepEqual(Search.rank('140,45',rows,r=>r).map(r=>r.id),[17]);assert.equal(reads,0,'Числовому запросу не нужен разбор ФИО');
+ rows[17].amounts=[140.46];assert.deepEqual(Search.rank('140,45',rows,r=>r),[],'После изменения суммы прежний результат исчезает');
+});
+test('Быстрый поиск суммы сохраняет результаты общего поиска, несколько сумм и старые массивы',()=>{
+ const rows=[{id:'one',amounts:[123.45,222.22],names:['123,45']},{id:'two',amounts:[123.46]},{id:'text',names:['123,45']}];
+ for(const query of ['123,45','123,45 222,22','сумма 123,46'])assert.deepEqual(Search.rank(query,rows,r=>r).map(r=>r.id),rows.filter(r=>Search.score(query,r)>0).map(r=>r.id));
+ assert.deepEqual(Search.rank('123,45',[[123.45,'Тест'],[123.46,'Тест']],r=>r),[[123.45,'Тест']]);
+});

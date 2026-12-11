@@ -181,6 +181,13 @@
   function rank(query, items, fieldsOf) {
     const q = parse(query); if (q.empty) return items;
     if (q.invalid) return [];
+    // У точной суммы нет условий по имени/номеру: все совпадения имеют один
+    // вес. Дорогая подготовка текстового документа здесь не нужна.
+    if (!q.words.length && !q.legal && q.numbers.length && q.numbers.every(n => n.amount_only)) return items.filter(item => {
+      const fields = fieldsOf(item), values = Array.isArray(fields) ? fields.filter(v => typeof v === 'number') : fields?.amounts || [];
+      const amounts = new Set(); for (const v of values) { const cents = amountCents(v); if (cents != null) amounts.add(cents); }
+      return q.numbers.every(n => amounts.has(n.amount_cents));
+    });
     const hits = [], pending = [];
     items.forEach((item, index) => {
       const doc = documentOf(fieldsOf(item)), value = scorePrepared(q, doc, false);

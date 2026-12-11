@@ -19,7 +19,7 @@ async function uploadBytes(operation,{compress=true}={}){
 function human(error){
  const code=error?.code||'';
  const labels={IMPORT_ALREADY_PENDING:'Предыдущая загрузка ещё не завершена. Продолжите её в окне загрузки',IMPORT_LOCK_UNAVAILABLE:'Браузер не поддерживает безопасное продолжение импорта. Обновите браузер',IMPORT_ROW_TOO_LARGE:'В выгрузке слишком большая строка. Проверьте файл',IMPORT_REJECTED:'Загрузка отклонена. Проверьте файл перед повторной загрузкой',LOCAL_READ_TIMEOUT:'Расчёт занял слишком много времени. Повторите загрузку',FILE_TYPE_NOT_ALLOWED:'Поддерживаются PDF, фото, Excel, TXT и CSV. Проверьте формат файла',INVALID_FILE:'Не удалось прочитать файл',FILE_LIMIT:'В одной карточке можно хранить до 20 файлов',FILE_STORAGE_LIMIT:'Достигнут общий объём вложений 50 МБ. Обратитесь к администратору',WORKSPACE_LIMIT:'Достигнут объём обсуждений. Обратитесь к администратору',INVALID_COMMENT:'Комментарий: от 1 до 4000 символов',PREVIEW_READ_ONLY:'Это проверка переноса: доступен просмотр. Сохранение включится после переключения.',PROFILE_UNLOCK_FAILED:'Неверный логин или пароль',ACCESS_DENIED:'Нет доступа: войдите снова',INBOX_NOT_CONFIGURED:'Очередь сохранения ещё не настроена',LOCAL_STORAGE_FAILED:'Не удалось сохранить запрос на устройстве. Освободите место',COMMAND_NOT_FINISHED:'Изменение ожидает подтверждения',SELF_ACCESS_CHANGE:'Нельзя отключить или удалить самого себя',PASSWORD_LENGTH:'Пароль: не короче 6 символов и не более 72 байт',ACCOUNT_NOT_FOUND:'Учётная запись не найдена','42501':'Недостаточно прав','40001':'Запись изменилась. Обновите список и проверьте результат','23505':'Такая запись уже существует','23503':'Есть связанные записи',SESSION_CHANGED:'Учётная запись изменилась. Войдите снова',COMMAND_EXPIRED:'Срок запроса истёк. Проверьте записи перед повторным действием'};
- Object.assign(labels,{INVALID_RECEIPT:'Не удалось проверить подтверждение сохранения. Запрос оставлен для проверки.',PENDING_NOT_FOUND:'Не найдена локальная запись запроса. Проверьте результат в «Сохранение изменений».'});
+ Object.assign(labels,{INVALID_RECEIPT:'Не удалось проверить подтверждение сохранения. Запрос оставлен для проверки.',PENDING_NOT_FOUND:'Не найдена локальная запись запроса. Проверьте результат в «Сохранение изменений».',LOCAL_REQUEST_DAMAGED:'На устройстве есть повреждённый запрос. Он оставлен для проверки; остальные записи продолжают сохраняться. Не очищайте данные сайта.'});
  const retryable=root.SverkaGitSession?.isTemporaryReadError?.(error)===true;
  return {...error,code,...(retryable?{retryable:true}:{}),message:labels[code]||(retryable?'Нет связи с хранилищем. Повторите после восстановления подключения':error?.message)||code||'Не удалось выполнить действие'};
 }
@@ -203,6 +203,7 @@ class Client{
  }
  async queue({refresh=true}={}){const {current,queue}=await this.provider.binding({refresh});return {current,queue};}
  status(message,error=false){
+  if(this.damagedRequests?.current===this.session.current&&this.damagedRequests.keys.size){const warning=human(P.error('LOCAL_REQUEST_DAMAGED')).message;if(!message?.includes(warning))message=message?message+' '+warning:warning;error=true;}
   if(!message&&this.config.GITHUB_PREVIEW)message='Проверка переноса · просмотр данных, сохранение пока отключено';
   let bar=document.getElementById('github-status');if(!bar){bar=document.createElement('div');bar.id='github-status';bar.className='github-status';bar.setAttribute('role','status');document.body.append(bar);}
   bar.textContent=message;bar.classList.toggle('show',!!message);bar.classList.toggle('warn',error);
@@ -293,12 +294,27 @@ class Client{
    return result;
   }catch(e){if(e.receipt){request.status='rejected';request.error=human(e);await save();await this.recordOperation(request,'rejected');await this.clearRejected(key,request);}throw e;}
  }
+ async localRequest(key,fingerprint,current,generation=this.generation){
+  try{
+   const raw=localStorage.getItem(key);if(!raw){this.damagedRequests?.keys.delete(key);return null;}
+   const request=await P.openKey(JSON.parse(raw),current.profile.readKey,{format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint});
+   this.checkAuth(generation,current);
+   if(!request||typeof request!=='object'||Array.isArray(request))throw P.error('INVALID_LOCAL_REQUEST');
+   if(this.damagedRequests?.current===current)this.damagedRequests.keys.delete(key);
+   return request;
+  }catch(e){
+   // Смена входа отменяет чтение; повреждение одной записи не блокирует все остальные.
+   this.checkAuth(generation,current);
+   if(this.damagedRequests?.current!==current)this.damagedRequests={current,keys:new Set()};
+   this.damagedRequests.keys.add(key);this.status(human(P.error('LOCAL_REQUEST_DAMAGED')).message,true);return null;
+  }
+ }
  async optimisticWrites(){
   const generation=this.generation,current=await this.ensure(),out=[],prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
   for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(!key?.startsWith(prefix))continue;const fingerprint=key.slice(prefix.length),raw=localStorage.getItem(key);if(!raw)continue;
-   const request=await P.openKey(JSON.parse(raw),current.profile.readKey,{format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint});this.checkAuth(generation,current);
+   const request=await this.localRequest(key,fingerprint,current,generation);if(!request)continue;
    const op=request.operation;if(request.status==='confirmed'||request.status==='rejected'||!request.final||!op||op.type!=='table'||!['orders','payouts'].includes(op.table)||!['insert','update'].includes(op.action)||Object.hasOwn(op.row||{},'status'))continue;
-   const id=op.action==='insert'?op.row.id:op.filters?.find(f=>f.column==='id'&&f.op==='eq')?.value;if(!id)continue;out.push({table:op.table,op:op.action,id,row:clone(op.row)});
+   const id=op.action==='insert'?op.row?.id:op.filters?.find(f=>f.column==='id'&&f.op==='eq')?.value;if(!id||!op.row)continue;out.push({table:op.table,op:op.action,id,row:clone(op.row)});
   }return out;
  }
  async reconcileMany(reps){
@@ -395,7 +411,7 @@ class Client{
     if(this.activeWork.size>=4)break;
     const key=localStorage.key(i);if(!key?.startsWith(prefix)||this.activeWork.has(key))continue;
     const fingerprint=key.slice(prefix.length),context={format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint};
-    const request=await P.openKey(JSON.parse(localStorage.getItem(key)),current.profile.readKey,context);
+    const request=await this.localRequest(key,fingerprint,current,generation);if(!request)continue;
     if(request.status==='confirmed'){if(!request.retain)this.completed.set(key,request.final);continue;}
     this.checkAuth(generation,current);
    if(request.status==='rejected'){this.status(request.error.message,true);await this.clearRejected(key,request);i--;continue;}

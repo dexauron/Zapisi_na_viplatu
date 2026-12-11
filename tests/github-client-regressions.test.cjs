@@ -3,7 +3,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 function fixture({timer=setTimeout}={}){
  const context=vm.createContext({crypto:require('node:crypto').webcrypto,TextEncoder,TextDecoder,Buffer,Event,setTimeout:timer,clearTimeout,console,SverkaGitSession:{isTemporaryReadError:require('../assets/github/session.js').isTemporaryReadError}});
- vm.runInContext('window=globalThis;navigator={};dispatchEvent=()=>{};',context);
+ vm.runInContext('window=globalThis;navigator={};dispatchEvent=()=>{};App={privateStore:{get:async()=>[],set:async()=>{}}};',context);
  for(const file of ['protocol.js','provider.js','client.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../assets/github',file),'utf8'),context);
  vm.runInContext(`
  const values=new Map();localStorage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};

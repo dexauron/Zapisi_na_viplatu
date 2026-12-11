@@ -1471,6 +1471,7 @@
   const isNetErr = (e) => !navigator.onLine || e?.retryable === true || e?.status === 0 || e?.name === 'AbortError' ||
     /Failed to fetch|NetworkError|Load failed|network|fetch|AbortError|aborted/i.test(e?.message || String(e || ''));
   let accountId = null, queue = [], queueBlocked = false, queueWork = Promise.resolve();
+  let cacheWriteFailed = false, cacheCopyExists = false, cacheCopyAt = null;
   const queueKey = (owner) => `${QKEY}:${sb.auth.storageKey}:${owner}`;
   function readQueue(key) {
     try {
@@ -1517,6 +1518,7 @@
       st.one = { stats: null, rows: null, view: 'reps', flt: 'all', limit: 150, seq: st.one.seq + 1 };
     }
     accountId = owner; st.me = null; st.lastSync = null; queue = []; queueBlocked = false;
+    cacheWriteFailed = false; cacheCopyExists = false; cacheCopyAt = null; offlineBar();
     clearTimeout(preferenceTimer); st.workbenchLoaded = false; st.workspace = {}; st.favorites = []; st.scroll = {}; st.workFilter = {}; st.tableMode = {};
     st.q = { orders: '', payouts: '', dir: '' }; st.seg = { today: 'today', orders: 'wait', payouts: 'to_pay', dir: 'reps' }; st.per = { orders: A.period('week'), payouts: A.period('month'), one: A.period('month'), hist: A.period('week') };
     if (!owner) return;
@@ -1646,8 +1648,19 @@
   }
   function cacheSave() {
     if (!accountId || st.me?.user_id !== accountId) return;
-    try { localStorage.setItem(CKEY, JSON.stringify({ project: sb.auth.storageKey, savedAt: new Date().toISOString(), lastSync: st.lastSync || null, historyFrom: loadedFrom, me: st.me, reps: st.reps, stores: st.stores, orders: st.orders, payouts: st.payouts, access: st.access, repUsers: st.repUsers, staff: st.staff, unrec: st.unrec, open1c: st.open1c, dbMb: st.dbMb })); }
-    catch { /* мало места — без кэша */ }
+    try {
+      const savedAt = new Date().toISOString();
+      localStorage.setItem(CKEY, JSON.stringify({ project: sb.auth.storageKey, savedAt, lastSync: st.lastSync || null, historyFrom: loadedFrom, me: st.me, reps: st.reps, stores: st.stores, orders: st.orders, payouts: st.payouts, access: st.access, repUsers: st.repUsers, staff: st.staff, unrec: st.unrec, open1c: st.open1c, dbMb: st.dbMb }));
+      cacheWriteFailed = false; cacheCopyExists = true; cacheCopyAt = savedAt;
+    } catch {
+      cacheWriteFailed = true; cacheCopyExists = false; cacheCopyAt = null;
+      // Прежняя копия остаётся доступной; её дату нельзя выдавать за свежую.
+      try {
+        const saved = JSON.parse(localStorage.getItem(CKEY) || 'null');
+        if (cacheMatches(saved) && saved.me.active === true && ['admin','employee'].includes(saved.me.role)) { cacheCopyExists = true; cacheCopyAt = saved.savedAt || null; }
+      } catch { /* предупреждение сохраняется и при отказе чтения */ }
+    }
+    offlineBar(); return !cacheWriteFailed;
   }
   function cacheLoad() {
     try {
@@ -1661,13 +1674,18 @@
   // Полоска «нет сети»
   function offlineBar() {
     let bar = $('offline');
-    if (!bar) { bar = document.createElement('div'); bar.id = 'offline'; bar.className = 'offline-bar'; document.body.append(bar); }
+    if (!bar) { bar = document.createElement('div'); bar.id = 'offline'; bar.className = 'offline-bar'; bar.setAttribute('role','status'); document.body.append(bar); }
     const off = !navigator.onLine, n = queue.length;
     const reviews = payoutReviews().length;
-    bar.textContent = off ? (n ? `Нет сети · не отправлено: ${n}. Отправится само` : 'Нет сети · показаны сохранённые данные')
+    const connection = off ? (n ? `Нет сети · не отправлено: ${n}. Отправится само` : cacheWriteFailed && !cacheCopyExists ? 'Нет сети · показаны данные открытого экрана' : 'Нет сети · показаны сохранённые данные')
       : n ? (queueBlocked ? `Не удалось отправить изменений: ${n}` : `Ожидают отправки: ${n}`) : reviews ? `Проверить прежние отметки выдачи: ${reviews}` : st.cacheStale ? 'Показаны сохранённые данные · обновите перед сверкой' : '';
+    const stamp = cacheWriteFailed && cacheCopyAt && Number.isFinite(Date.parse(cacheCopyAt)) ? new Date(cacheCopyAt).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}) : 'дата неизвестна';
+    const copy = !cacheWriteFailed ? '' : cacheCopyExists
+      ? `Копия на устройстве не обновлена. Аварийный Excel использует прежнюю копию: ${stamp}. Освободите место и повторите обновление`
+      : 'Копия на устройстве не сохранена. Аварийный Excel пока недоступен. Освободите место и повторите обновление';
+    bar.textContent = [connection, copy].filter(Boolean).join(' · ');
     bar.onclick = reviews && isAdmin() ? payoutQueueReview : st.cacheStale ? () => updates.tick(true) : null;
-    bar.classList.toggle('show', !!(st.me && (off || n || reviews || st.cacheStale)));
+    bar.classList.toggle('show', !!(st.me && (off || n || reviews || st.cacheStale || cacheWriteFailed)));
   }
   window.addEventListener('online', async () => { offlineBar(); if (!st.me && storedAccount()) { await boot(); return; } await refresh(true); offlineBar(); });
   window.addEventListener('offline', offlineBar);

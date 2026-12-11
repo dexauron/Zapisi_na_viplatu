@@ -203,7 +203,7 @@ class Client{
  }
  async queue({refresh=true}={}){const {current,queue}=await this.provider.binding({refresh});return {current,queue};}
  status(message,error=false){
-  if(this.damagedRequests?.current===this.session.current&&this.damagedRequests.keys.size){const warning=human(P.error('LOCAL_REQUEST_DAMAGED')).message;if(!message?.includes(warning))message=message?message+' '+warning:warning;error=true;}
+  if(this.damagedRequests&&this.damagedRequests.generation===this.generation&&this.damagedRequests.actor===this.session.current?.profile.id&&this.damagedRequests.keys.size){const warning=human(P.error('LOCAL_REQUEST_DAMAGED')).message;if(!message?.includes(warning))message=message?message+' '+warning:warning;error=true;}
   if(!message&&this.config.GITHUB_PREVIEW)message='Проверка переноса · просмотр данных, сохранение пока отключено';
   let bar=document.getElementById('github-status');if(!bar){bar=document.createElement('div');bar.id='github-status';bar.className='github-status';bar.setAttribute('role','status');document.body.append(bar);}
   bar.textContent=message;bar.classList.toggle('show',!!message);bar.classList.toggle('warn',error);
@@ -300,12 +300,12 @@ class Client{
    const request=await P.openKey(JSON.parse(raw),current.profile.readKey,{format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint});
    this.checkAuth(generation,current);
    if(!request||typeof request!=='object'||Array.isArray(request))throw P.error('INVALID_LOCAL_REQUEST');
-   if(this.damagedRequests?.current===current)this.damagedRequests.keys.delete(key);
+   if(this.damagedRequests&&this.damagedRequests.generation===generation&&this.damagedRequests.actor===current.profile.id)this.damagedRequests.keys.delete(key);
    return request;
   }catch(e){
    // Смена входа отменяет чтение; повреждение одной записи не блокирует все остальные.
    this.checkAuth(generation,current);
-   if(this.damagedRequests?.current!==current)this.damagedRequests={current,keys:new Set()};
+   if(!this.damagedRequests||this.damagedRequests.generation!==generation||this.damagedRequests.actor!==current.profile.id)this.damagedRequests={generation,actor:current.profile.id,keys:new Set()};
    this.damagedRequests.keys.add(key);this.status(human(P.error('LOCAL_REQUEST_DAMAGED')).message,true);return null;
   }
  }

@@ -64,7 +64,7 @@ test('Один повреждённый местный запрос не ост�
   await SverkaGitClient.Client.prototype.monitor.call(c);await new Promise(r=>setTimeout(r,0));
   const isolated=sent===1&&values.get(prefix+'damaged')==='{broken'&&messages.some(m=>m.error&&/поврежд/.test(m.message));
   let warned=false;const bar={textContent:'',classList:{toggle:(name,on)=>{if(name==='warn')warned=on;}}};globalThis.document={getElementById:()=>bar};
-  SverkaGitClient.Client.prototype.status.call(c,'');return isolated&&warned&&/поврежд/.test(bar.textContent);
+  SverkaGitClient.Client.prototype.status.call(c,'');return isolated&&warned&&/поврежд/.test(bar.textContent)&&!JSON.stringify(c.damagedRequests).includes(current.profile.readKey);
  })()`),true);
 });
 test('Повреждённая ожидающая запись не мешает загрузить доступную базу и остальные местные изменения',async()=>{

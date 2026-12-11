@@ -52,7 +52,7 @@ jobs:
           node tests/ui-design-refresh.cjs
       - name: Все подключённые файлы существуют, ключей в коде нет
         run: |
-          for page in index.html app.html list.html data.html; do
+          for page in index.html app.html list.html data.html recovery.html; do
             grep -oE '(src|href)="[^":#]+"' "$page" | cut -d'"' -f2 | while read -r f; do
               [ "$f" = "assets/config.js" ] && continue
               [ -e "$f" ] || { echo "::error::$page ссылается на отсутствующий $f"; exit 1; }

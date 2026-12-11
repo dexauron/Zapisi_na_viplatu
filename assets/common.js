@@ -1,4 +1,5 @@
 (function () {
+  const commonScript = document.currentScript?.src || new URL('assets/common.js', document.baseURI || window.location?.href || 'http://localhost/').href;
   const { SUPABASE_URL, SUPABASE_KEY } = window.APP_CONFIG;
   const authTokenUrl = new URL(`${SUPABASE_URL}/auth/v1/token`);
   const authLogoutUrl = new URL(`${SUPABASE_URL}/auth/v1/logout`);
@@ -43,12 +44,18 @@
   const toCents = (v) => Math.round(Number(v || 0) * 100);
   const sum = (rows) => rows.reduce((a, r) => a + toCents(r.amount), 0) / 100; // в копейках — без ошибок float
   const STORE_TZ = 'Europe/Moscow';
-  const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: STORE_TZ });
-  const isoDay = (d) => !d ? '' : /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : new Date(d).toLocaleDateString('sv-SE', { timeZone: STORE_TZ });
+  // Настройка формата заметно дороже самого вывода даты в длинном списке.
+  const isoFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: STORE_TZ });
+  const dateFormat = new Intl.DateTimeFormat('ru-RU', { timeZone: STORE_TZ });
+  const shortFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
+  const monthFormat = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' });
+  const dateText = (format, d) => Number.isNaN(d.getTime()) ? 'Invalid Date' : format.format(d);
+  const today = () => dateText(isoFormat, new Date());
+  const isoDay = (d) => !d ? '' : /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : dateText(isoFormat, new Date(d));
   const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-  const fmtDate = (d) => (d ? new Date(isoDay(d) + 'T12:00:00Z').toLocaleDateString('ru-RU', { timeZone: STORE_TZ }) : '');
-  const fmtShort = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }).replace('.', '') : '');
-  const fmtMonth = (ym) => { const s = new Date(ym + '-01T12:00:00').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }); return s[0].toUpperCase() + s.slice(1).replace(' г.', ''); };
+  const fmtDate = (d) => (d ? dateText(dateFormat, new Date(isoDay(d) + 'T12:00:00Z')) : '');
+  const fmtShort = (d) => (d ? dateText(shortFormat, new Date(d + 'T12:00:00')).replace('.', '') : '');
+  const fmtMonth = (ym) => { const s = dateText(monthFormat, new Date(ym + '-01T12:00:00')); return s[0].toUpperCase() + s.slice(1).replace(' г.', ''); };
   const relDay = (d) => {
     if (!d) return '';
     const diff = Math.round((new Date(d + 'T12:00:00') - new Date(today() + 'T12:00:00')) / 864e5);
@@ -458,17 +465,23 @@
   }
 
   // toExcel(имя, заголовки, строки, ширины) — один лист; toExcel(имя, [{ name, head, rows, widths }, …]) — несколько листов
+  let excelService;
+  function loadExcelService() {
+    if(window.ExcelService)return Promise.resolve();
+    if(!excelService)excelService=new Promise((resolve,reject)=>{
+      const el=document.createElement('script'),url=new URL('services/excel.js',commonScript);url.search=new URL(commonScript).search;el.src=url.href;
+      const timer=setTimeout(()=>{el.remove();reject(new Error('Не удалось загрузить модуль Excel. Откройте аварийную выгрузку из профиля.'));},12000);
+      el.onload=()=>{clearTimeout(timer);window.ExcelService?resolve():reject(new Error('Модуль Excel недоступен'));};
+      el.onerror=()=>{clearTimeout(timer);el.remove();reject(new Error('Модуль Excel недоступен. Откройте аварийную выгрузку из профиля.'));};document.head.append(el);
+    }).catch(e=>{excelService=null;throw e;});
+    return excelService;
+  }
   async function toExcel(fileName, head, rows, widths) {
-    try { await loadXLSX(); } catch (e) { toast(e.message, true); return; }
+    try { await loadExcelService(); } catch (e) { toast(e.message, true); return; }
     const sheets = head.length && typeof head[0] === 'object' && head[0].head ? head : [{ name: 'Лист1', head, rows, widths }];
-    const wb = window.XLSX.utils.book_new();
-    for (const sh of sheets) {
-      const ws = window.XLSX.utils.aoa_to_sheet([sh.head, ...sh.rows]);
-      ws['!cols'] = (sh.widths || sh.head.map(() => 16)).map((w) => ({ wch: w }));
-      window.XLSX.utils.book_append_sheet(wb, ws, sh.name.slice(0, 31));
-    }
-    window.XLSX.writeFile(wb, fileName.replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx');
-    toast('Файл Excel сохранён');
+    const file=await window.ExcelService.create(sheets),url=URL.createObjectURL(file.blob),a=document.createElement('a');
+    a.href=url;a.download=fileName.replace(/[\\/:*?"<>|]+/g,' ')+'.'+file.extension;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),300000);
+    toast(file.extension==='xml'?'Подготовлен запасной формат Excel (.xml)':'Файл Excel подготовлен');
   }
 
   window.App = { sb, repClient, fmtMoney, toCents, sum, today, isoDay, addDays, fmtDate, fmtShort, fmtMonth, relDay, esc, initials, matches, rank, mark, canon, searchQuery, searchScore, searchAmount,

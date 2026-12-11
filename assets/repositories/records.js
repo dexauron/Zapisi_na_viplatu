@@ -11,7 +11,7 @@ function create(client){
    else if(w.op==='update')query=client.from(w.table).update(w.row).eq('id',w.id).select().single();
    else query=client.from(w.table).delete().eq('id',w.id);
    if(w.op==='update'&&w.expectedUpdatedAt)query=query.eq('updated_at',w.expectedUpdatedAt);
-   if(background)query.background();
+   if(background)query.background({local:true});
    return query.setHeader('Authorization',bearer);
   },
   async find(table,id,{bearer,optional=false}){

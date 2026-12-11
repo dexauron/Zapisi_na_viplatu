@@ -36,7 +36,7 @@ class Query{
  limit(n){this.operation.limit=n;return this;}
  range(from,to){this.operation.offset=from;this.operation.limit=to-from+1;return this;}
  single(){this.operation.single=true;return this;}maybeSingle(){this.operation.maybeSingle=true;return this;}
- background(){this.backgroundSave=true;return this;}
+ background({local=false}={}){this.backgroundSave=local?'local':true;return this;}
  abortSignal(signal){this.signal=signal;return this;}
  setHeader(name,value){if(name.toLowerCase()==='authorization')this.authorization=value;return this;}
  then(ok,bad){
@@ -235,7 +235,11 @@ class Client{
   if(this.config.GITHUB_PREVIEW)throw P.error('PREVIEW_READ_ONLY');
   const fingerprint=await P.hash(operation),key='sverka-github-request:'+this.store+':'+current.profile.id+':'+fingerprint;
   this.checkAuth(generation,current);
-  if(this.activeWork.has(key))return this.activeWork.get(key);
+  if(this.activeWork.has(key)){
+   const result=await this.activeWork.get(key);
+   this.checkAuth(generation,current);
+   return result?._queued&&!background?this.mutate(operation,current,{retain}):result;
+  }
   const execute=async()=>{
    this.checkAuth(generation,current);
    if(!this.transport.token)throw P.error('INBOX_NOT_CONFIGURED');
@@ -276,8 +280,11 @@ class Client{
    try{await this.provider.acknowledge(request.parts[i]);}catch{}
   }
   this.checkAuth(generation,current);
-  if(!request.final){request.final=(await this.provider.prepare(request.operation)).id;await save();}
+  if(!request.final){request.final=(await this.provider.prepare(request.operation,{refresh:background!=='local'})).id;await save();}
   this.checkAuth(generation,current);
+  // К этому моменту намерение и UUID уже сохранены на устройстве. Сеть и
+  // очередь GitHub не держат кнопку; сервер по-прежнему проверит права при отправке.
+  if(background==='local'){setTimeout(()=>{if(this.session.current===current)Promise.resolve(this.monitor()).catch(e=>this.status(human(e).message,true));},0);return {_queued:true,_local:true};}
   await this.provider.dispatch(request.final);this.checkAuth(generation,current);
   if(background)return {_queued:true};
   try{
@@ -377,7 +384,7 @@ class Client{
   return this.mutate(item.retryOperation,current);
  }
  async monitor(){
-  if(this.checking||this.activeWork.size||!this.session.info()||!navigator.onLine)return;
+  if(this.checking||!this.session.info()||!navigator.onLine)return;
   this.checking=true;
   try{
    // Просмотр локальной очереди не требует перечитывать общую базу. Перед
@@ -385,6 +392,7 @@ class Client{
    const generation=this.generation,current=this.session.current,{queue}=await this.queue({refresh:false});
    const prefix='sverka-github-request:'+this.store+':'+current.profile.id+':';
    for(let i=0;i<localStorage.length;i++){
+    if(this.activeWork.size>=4)break;
     const key=localStorage.key(i);if(!key?.startsWith(prefix)||this.activeWork.has(key))continue;
     const fingerprint=key.slice(prefix.length),context={format:'sverka-request-v1',store:this.store,actor:current.profile.id,key:fingerprint};
     const request=await P.openKey(JSON.parse(localStorage.getItem(key)),current.profile.readKey,context);
@@ -393,7 +401,7 @@ class Client{
    if(request.status==='rejected'){this.status(request.error.message,true);await this.clearRejected(key,request);i--;continue;}
     const save=async()=>localStorage.setItem(key,JSON.stringify(await P.sealKey(request,current.profile.readKey,context)));
     const work=this.finishRequest(key,fingerprint,request,current,save);this.activeWork.set(key,work);
-    work.then(()=>{if(this.session.current===current&&this.activeWork.size<=1)this.status('');window.dispatchEvent(new Event('sverka-github-confirmed'));}).catch(e=>{this.status(human(e).message,true);window.dispatchEvent(new Event('sverka-github-confirmed'));}).finally(()=>this.activeWork.delete(key));
+    work.then(()=>{if(this.session.current===current&&this.activeWork.size<=1)this.status('');}).catch(e=>this.status(human(e).message,true)).finally(()=>{this.activeWork.delete(key);window.dispatchEvent(new Event('sverka-github-confirmed'));});
    }
    for(const item of queue.list()){
     if(this.waits.has(item.id))continue;
@@ -405,7 +413,7 @@ class Client{
     }else if(!this.activeWork.size)this.status(item.status==='needs_review'?'Проверьте неподтверждённые запросы перед повтором.':'Идёт сохранение в общую базу.');
    }
    if(this.session.current!==current)return;
-   if(!this.importing&&current.bootstrap?.me?.role==='admin'&&root.SverkaGitImportBatch){
+   if(!this.activeWork.size&&!this.importing&&current.bootstrap?.me?.role==='admin'&&root.SverkaGitImportBatch){
     const summary=await this.pendingImport();if(summary?.status==='pending')this.resumeImport().catch(e=>this.status(human(e).message,true));
    }
   }catch{}finally{this.checking=false;}

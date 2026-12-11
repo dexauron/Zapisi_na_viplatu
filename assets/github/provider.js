@@ -21,8 +21,8 @@ class Provider{
   return {current,queue};
  }
  check(current){if(this.session.require()!==current)throw P.error('SESSION_CHANGED');}
- async prepare(operation){
-  const {current,queue}=await this.binding();
+ async prepare(operation,{refresh=true}={}){
+  const {current,queue}=await this.binding({refresh});
   const id=await queue.prepare(operation);this.check(current);
   return {id,status:'prepared'};
  }

@@ -653,7 +653,7 @@
         const r = await write('orders', o ? 'update' : 'insert', o?.id, row, {expectedUpdatedAt:api.expectedUpdatedAt});
         st.orders.sort((a, b) => b.order_date.localeCompare(a.order_date) || (b.created_at || '').localeCompare(a.created_at || ''));
         if (row.store_id) localStorage.setItem('lastStore', row.store_id);
-        api.close(); A.toast((r.pending?'Запрос отправлен':o ? 'Сохранено' : 'Заказ записан') + (r.pending?' · синхронизируется':r.offline ? ' · отправится при появлении сети' : ''));
+        api.close(); A.toast(saveNotice(r, o ? 'Сохранено' : 'Заказ записан'));
         if (st.tab === 'orders') render.body(); else render();
       } catch (e) { api.busy(false); if(e.code==='40001'&&e.latest) A.conflictPanel(api,e); else A.toast(humanError(e), true); }
     }
@@ -962,10 +962,10 @@
         const many = !p ? data1c.filter((d) => picked.has(d.id)) : [];
         if (many.length > 1) {
           // по записи на каждую накладную
-          let off = false, total = 0, done = 0, err = null;
+          let off = false, pending = false, total = 0, done = 0, err = null;
           for (const d of many) {
             const one = { ...pk, amount: Number(d.open_amount), invoice_no: d.in_no || null, doc_id: d.id, payout_date: v('payout_date'), basis: v('basis') || null, comment: v('comment') || null };
-            try { const r = await write('payouts', 'insert', null, one); off = off || r.offline; }
+            try { const r = await write('payouts', 'insert', null, one); off = off || r.offline; pending = pending || r.pending; }
             catch (e) { err = e; break; }
             done++; total += A.toCents(d.open_amount);
             picked.delete(d.id);
@@ -976,14 +976,14 @@
             api.busy(false); applyPicked(); render();
             return A.toast(`Сохранено ${done} из ${many.length}. ${humanError(err)}`, true);
           }
-          api.close(); A.toast(`Записей: ${done} на ${A.fmtMoney(total / 100)}` + (off ? ' · отправятся при появлении сети' : '')); render();
+          api.close(); A.toast(`Записей: ${done} на ${A.fmtMoney(total / 100)}` + (pending || off ? ' · на устройстве, ожидают подтверждения' : '')); render();
           preset.after?.();
           return;
         }
         const row = { ...pk, amount, invoice_no: v('invoice_no') || null, doc_id: v('doc_id') || null, payout_date: v('payout_date'), basis: v('basis') || null, comment: v('comment') || null };
         const r = await write('payouts', p ? 'update' : 'insert', p?.id, row, {expectedUpdatedAt:api.expectedUpdatedAt});
         st.payouts.sort((a, b) => b.payout_date.localeCompare(a.payout_date));
-        api.close(); A.toast((r.pending?'Запрос отправлен':'Сохранено') + (r.pending?' · синхронизируется':r.offline ? ' · отправится при появлении сети' : '')); render();
+        api.close(); A.toast(saveNotice(r)); render();
         if (row.doc_id && st.unrec?.n > 0 && !p) { st.unrec.n--; st.unrec.sum = Math.max(0, st.unrec.sum - amount); }
         preset.after?.();
       } catch (e) { api.busy(false); if(e.code==='40001'&&e.latest) A.conflictPanel(api,e); else A.toast(humanError(e), true); }
@@ -1432,6 +1432,7 @@
     }
     html += `<div class="section-h"><span>Связь</span></div><div class="list"><button class="cell action" id="netcheck">Проверить связь</button></div>
       <div class="footer-note">Проверьте доступность сайта и хранилища, если данные не обновляются.</div>
+      <p class="footer-note"><a href="recovery.html">Скачать сохранённые записи в Excel</a></p>
       <p class="footer-note"><a href="data.html">Как хранятся данные</a></p>`;
     html += `<div class="section-h"><span>Оформление</span></div><div class="segmented" id="theme">${[['light', 'Светлое'], ['dark', 'Тёмное'], ['auto', 'Как в системе']]
       .map(([k, l]) => `<button data-k="${k}" class="${A.getTheme() === k ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -1515,7 +1516,7 @@
       st.tab = 'payouts';
       st.one = { stats: null, rows: null, view: 'reps', flt: 'all', limit: 150, seq: st.one.seq + 1 };
     }
-    accountId = owner; st.me = null; queue = []; queueBlocked = false;
+    accountId = owner; st.me = null; st.lastSync = null; queue = []; queueBlocked = false;
     clearTimeout(preferenceTimer); st.workbenchLoaded = false; st.workspace = {}; st.favorites = []; st.scroll = {}; st.workFilter = {}; st.tableMode = {};
     st.q = { orders: '', payouts: '', dir: '' }; st.seg = { today: 'today', orders: 'wait', payouts: 'to_pay', dir: 'reps' }; st.per = { orders: A.period('week'), payouts: A.period('month'), one: A.period('month'), hist: A.period('week') };
     if (!owner) return;
@@ -1581,6 +1582,9 @@
     if (row) { Object.assign(row, data); delete row._pending; }
     else list.unshift(data);
   }
+  const saveNotice = (r, confirmed = 'Сохранено') => r.local || r.offline
+    ? 'На устройстве · ожидает подтверждения общей базы'
+    : r.pending ? 'Запрос отправлен · синхронизируется' : confirmed;
   // Записать: сразу на сервер; без сети — в очередь, отправится сама
   async function write(table, op, id, row = {}, options = {}) {
     const owner = accountId;
@@ -1598,7 +1602,7 @@
             if(data?._queued)applyLocal(w,true);else applyServerWrite(w, data);
             cacheSave();
           }
-          return { id: w.id, offline: false, pending:!!data?._queued };
+          return { id: w.id, offline: false, pending:!!data?._queued, local:!!data?._local };
         } catch (e) { if (!isNetErr(e)) throw e; }
       }
       if (queueBlocked || owner !== accountId) throw new Error('Очередь изменений не отправлена. Проверьте связь и обновите список.');
@@ -1616,12 +1620,13 @@
     try { queue = prepareQueue(readQueue(queueKey(owner)) || queue, owner); }
     catch { queueBlocked = true; A.toast('Не удалось сохранить прежние отметки. Освободите место на устройстве', true); return 0; }
     let sent = 0;
-    while (queue.length && navigator.onLine && owner === accountId) {
+    // Передаём небольшими порциями: новая запись не ждёт всю прежнюю очередь.
+    while (sent < 4 && queue.length && navigator.onLine && owner === accountId) {
       const items = queue;
       try {
-        const data = await send(items[0], owner);
+        const data = await send(items[0], owner, {background:true});
         saveQueue(items.slice(1), owner);
-        if (owner === accountId) { applyServerWrite(items[0], data); cacheSave(); queueBlocked = false; }
+        if (owner === accountId) { if(data?._queued)applyLocal(items[0],true);else applyServerWrite(items[0], data); cacheSave(); queueBlocked = false; }
         sent++;
       }
       catch (e) {
@@ -1632,7 +1637,7 @@
         break;
       }
     }
-    if (sent && owner === accountId) A.toast(`Отправлено изменений: ${sent}`);
+    if (sent && owner === accountId && queue.length && !queueBlocked) setTimeout(() => { if(owner===accountId)flush().catch(e=>A.toast(humanError(e),true)); },0);
     return sent;
   }
   function applyQueue() {
@@ -1641,7 +1646,7 @@
   }
   function cacheSave() {
     if (!accountId || st.me?.user_id !== accountId) return;
-    try { localStorage.setItem(CKEY, JSON.stringify({ project: sb.auth.storageKey, historyFrom: loadedFrom, me: st.me, reps: st.reps, stores: st.stores, orders: st.orders, payouts: st.payouts, access: st.access, repUsers: st.repUsers, staff: st.staff, unrec: st.unrec, open1c: st.open1c, dbMb: st.dbMb })); }
+    try { localStorage.setItem(CKEY, JSON.stringify({ project: sb.auth.storageKey, savedAt: new Date().toISOString(), lastSync: st.lastSync || null, historyFrom: loadedFrom, me: st.me, reps: st.reps, stores: st.stores, orders: st.orders, payouts: st.payouts, access: st.access, repUsers: st.repUsers, staff: st.staff, unrec: st.unrec, open1c: st.open1c, dbMb: st.dbMb })); }
     catch { /* мало места — без кэша */ }
   }
   function cacheLoad() {
@@ -2052,9 +2057,9 @@
     upload: SVG('M11 16V7.8l-3.6 3.6L6 10l6-6 6 6-1.4 1.4L13 7.8V16h-2Zm-7 2h16v2H4v-2Z'),
     xls: SVG('M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 2v4h6V5H5Zm8 0v4h6V5h-6Zm-8 6v8h6v-8H5Zm8 0v8h6v-8h-6Z'),
   };
-  const lateOrders = () => st.orders.filter((o) => o.status === 'ordered' && o.expected_date && o.expected_date < A.today());
+  const lateOrders = () => { const t=A.today(); return st.orders.filter((o) => o.status === 'ordered' && o.expected_date && o.expected_date < t); };
   const ordersOn = (d) => st.orders.filter((o) => o.status === 'ordered' && o.expected_date === d);
-  const duePayouts = () => (isAdmin() ? st.payouts.filter((p) => p.status !== 'paid' && p.payout_date <= A.today()) : []);
+  const duePayouts = () => { const t=A.today(); return isAdmin() ? st.payouts.filter((p) => p.status !== 'paid' && p.payout_date <= t) : []; };
   const payoutsOn = (d) => (isAdmin() ? st.payouts.filter((p) => p.payout_date === d) : []);
   function badgeCount() { return st.me ? lateOrders().length + ordersOn(A.today()).length + duePayouts().length : 0; }
   const weekday = (d) => { const x = new Date(d + 'T12:00:00').toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }); return x[0].toUpperCase() + x.slice(1); };
@@ -2976,7 +2981,10 @@
   $('nav-attention').onclick=openAttention;$('nav-operations').onclick=A.openOperations;
 
   // ---------- офлайн-оболочка ----------
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    const register=()=>{const url=new URL('../sw.js',appScript);url.search=new URL(appScript).search;navigator.serviceWorker.register(url.href).catch(()=>{});};
+    if(document.readyState==='complete')register();else window.addEventListener('load',register,{once:true});
+  }
 
   // ---------- старт ----------
   sb.auth.onAuthStateChange((ev, session) => {

@@ -2,9 +2,14 @@
 (async function(){
 'use strict';
 const status=document.getElementById('recovery-status'),button=document.getElementById('recovery-download');
+const source=document.currentScript?.src||new URL('assets/recovery.js',document.baseURI).href;
 const stamp=value=>value&&Number.isFinite(Date.parse(value))?new Date(value).toLocaleString('ru-RU',{timeZone:'Europe/Moscow'}):'дата неизвестна';
 let scopeVersion=0,downloadUrl;
 try{
+ if(!window.LocalCopyRepository){
+  try{await new Promise((resolve,reject)=>{const script=document.createElement('script'),url=new URL('./repositories/local-copy.js',source);url.search=new URL(source).search;script.src=url.href;script.onload=resolve;script.onerror=reject;document.head.append(script);});}
+  catch{window.RecoveryBoot?.fail('Не удалось загрузить защиту местной копии. Проверьте связь и обновите страницу.');return;}
+ }
  if(!window.APP_CONFIG||!window.RecoveryRepository||!window.RecoveryService||!window.ExcelService){window.RecoveryBoot?.fail();return;}
  const service=RecoveryService.create({repository:RecoveryRepository.create({config:window.APP_CONFIG})});
  const authKey=RecoveryRepository.keys(window.APP_CONFIG).auth;

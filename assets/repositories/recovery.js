@@ -9,16 +9,22 @@ function keys(config){
 }
 function create({config,storage=root.localStorage,openProfile}={}){
  const key=keys(config);
+ const L=typeof module==='object'&&module.exports?require('./local-copy.js'):root.LocalCopyRepository;
+ const local=L?.create({project:key.auth,storage,currentOwner:()=>parse(storage.getItem(key.auth))?.user?.id||null,
+  legacy:(slot,owner)=>slot==='copy'?key.cache:'sverka-queue:'+key.auth+':'+owner+(slot==='review'?':payout-review':'')});
  return {async read(){
-  const authText=storage.getItem(key.auth),auth=parse(authText),saved=parse(storage.getItem(key.cache));
+  const authText=storage.getItem(key.auth),auth=parse(authText);
+  if(!local)throw new Error('Не загружена защита местной копии. Обновите страницу.');
+  const saved=auth?.user?.id?await local.read('copy',auth.user.id):null;
   if(!auth?.user?.id||!saved||saved.me?.user_id!==auth.user.id||saved.me.active!==true||saved.project&&saved.project!==key.auth||!['admin','employee'].includes(saved.me.role))throw new Error('Нет сохранённой копии для текущей учётной записи. Откройте приложение под своей учётной записью и загрузите данные.');
   const cache={me:{user_id:saved.me.user_id,role:saved.me.role},lastSync:saved.lastSync||null,savedAt:saved.savedAt||null,historyFrom:saved.historyFrom||null};
   for(const name of ['reps','stores','orders','payouts'])cache[name]=Array.isArray(saved[name])&&(name!=='payouts'||cache.me.role==='admin')?saved[name]:[];
   const commands=[],warnings=[],prefix='sverka-queue:'+key.auth+':'+auth.user.id;
   for(const [suffix,status] of [['','pending'],[':payout-review','review']]){
-   const list=parse(storage.getItem(prefix+suffix));
+   let list;try{list=await local.read(suffix?'review':'queue',auth.user.id);}catch{warnings.push('Местную очередь не удалось прочитать. В файл войдёт доступная сохранённая копия; проверьте ожидающие изменения после восстановления.');continue;}
    if(Array.isArray(list))for(const w of list)commands.push({table:w.table,action:w.op,id:w.id,row:w.row||{},status});
   }
+  if(local.warning(auth.user.id))warnings.push('Перенос прежней копии в защищённое хранилище не завершён. Исходные сведения оставлены на устройстве.');
   if(config.STORAGE_MODE==='github'&&auth.format==='sverka.github.session.v1'){
    let db;
    try{

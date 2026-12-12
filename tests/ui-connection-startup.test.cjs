@@ -5,10 +5,11 @@ const {fixture,server,adm,rep,ids}=require('./ui-payouts.cjs');
 test.before(async()=>new Promise(r=>server.listen(0,'127.0.0.1',r)));
 test.after(()=>new Promise(r=>server.close(r)));
 const wait=async condition=>{for(let i=0;i<30;i++){if(condition())return true;await new Promise(r=>setTimeout(r,20));}return false;};
-async function delayed({cache,deny=false}={}){
+async function delayed({cache,deny=false,setup}={}){
  let release,enter,calls=0;
  const hold=new Promise(r=>release=r),entered=new Promise(r=>enter=r);
  const f=await fixture('http://127.0.0.1:'+server.address().port,'/app.html',390,{cache,setup(w){
+  setup?.(w);
   const timer=w.setTimeout.bind(w);w.setTimeout=(fn,ms,...args)=>{if(ms===25000)w.fixtureStartupWatchdog=fn;return timer(fn,ms===6000?60:ms,...args);};
   w.document.addEventListener('load',e=>{
    if(e.target.tagName!=='SCRIPT'||!e.target.src.includes('/assets/common.js'))return;
@@ -92,4 +93,16 @@ test('Сторож запуска отличает долгое ожидание
   f.dom.window.dispatchEvent(new f.dom.window.ErrorEvent('error',{filename:'/assets/app.js',message:'fixture script failure'}));
   assert.match(f.doc.querySelector('#boot-error h1').textContent,/Не удалось загрузить/);assert.equal(f.state.calls,0);assert.deepEqual(f.errors,[]);
  }finally{f.release();f.dom.window.close();}
+});
+test('Позднее чтение старой местной копии не заменяет уже открытые свежие данные',async()=>{
+ let releaseCopy,entered;const hold=new Promise(r=>releaseCopy=r),started=new Promise(r=>entered=r);
+ const f=await delayed({cache:ownCache(),setup(w){w.document.addEventListener('load',event=>{
+  if(event.target.tagName!=='SCRIPT'||!event.target.src.includes('/repositories/local-copy.js'))return;
+  const create=w.LocalCopyRepository.create;
+  w.LocalCopyRepository.create=options=>{const r=create(options),read=r.read;let copies=0;r.read=async(slot,...args)=>{if(slot==='copy'&&++copies===2){entered();await hold;return ownCache();}return read(slot,...args);};return r;};
+ },true);}});
+ try{
+  await started;f.release();assert.ok(await wait(()=>f.doc.querySelector('#profile-name').textContent.includes('Тестовый администратор')));
+  releaseCopy();await new Promise(r=>setTimeout(r,60));assert.match(f.doc.querySelector('#profile-name').textContent,/Тестовый администратор/);assert.ok(!f.doc.querySelector('#offline').classList.contains('show'));assert.equal(f.state.calls,0);assert.deepEqual(f.errors,[]);
+ }finally{releaseCopy();f.release();f.dom.window.close();}
 });

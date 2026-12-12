@@ -5,16 +5,16 @@
   const appScript = document.currentScript?.src || new URL('assets/app.js', document.baseURI).href;
   // Старая HTML-оболочка из кэша ещё не знает новых файлов. Загружаем их
   // с версией текущего app.js до запуска экранов и восстановления очереди.
-  if (!window.RecordRepository || !window.RecordService) {
+  if (!window.RecordRepository || !window.RecordService || !window.LocalCopyRepository || !window.LocalCopyService) {
     const source = new URL(appScript);
     try {
-      await Promise.all([['./repositories/records.js', 'RecordRepository'], ['./services/records.js', 'RecordService']]
+      await Promise.all([['./repositories/records.js', 'RecordRepository'], ['./services/records.js', 'RecordService'], ['./repositories/local-copy.js', 'LocalCopyRepository'], ['./services/local-copy.js', 'LocalCopyService']]
         .filter(([, name]) => !window[name]).map(([filename]) => new Promise((resolve, reject) => {
           const script = document.createElement('script'), url = new URL(filename, source);
           url.search = source.search; script.src = url.href;
           script.onload = resolve; script.onerror = reject; document.head.append(script);
         })));
-      if (!window.RecordRepository || !window.RecordService) throw new Error('UI_MODULE_MISSING');
+      if (!window.RecordRepository || !window.RecordService || !window.LocalCopyRepository || !window.LocalCopyService) throw new Error('UI_MODULE_MISSING');
     } catch {
       const message = 'Не удалось загрузить обновление. Проверьте связь и обновите страницу.';
       document.getElementById('boot')?.classList.add('hidden');
@@ -155,16 +155,19 @@
     useAccount(remembered);
     const generation = accountGeneration;
     if (!navigator.onLine) {
-      if (cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); return; }
+      if (await cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); return; }
       if (remembered) return showRememberedConnectionError();
       return showLogin('Нет сети. Подключитесь к интернету, чтобы войти.');
     }
 
     // Медленный ответ ещё не означает обрыв связи. Продолжаем тот же запрос,
     // а свою прежнюю копию показываем с пометкой до окончания проверки входа.
-    const slow = setTimeout(() => {
+    let checkingSession = true;
+    const slow = setTimeout(async () => {
       if (generation !== accountGeneration) return;
-      if (remembered && cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); }
+      const available = remembered && await cacheLoad(() => checkingSession && generation === accountGeneration);
+      if (!checkingSession || generation !== accountGeneration) return;
+      if (available) { st.cacheStale = true; applyQueue(); showApp(); }
       else showBootWaiting();
     }, 6000);
     let session, sessionError;
@@ -173,12 +176,12 @@
       session = result.data.session;
       sessionError = result.error;
     } catch (error) { sessionError = error; }
-    finally { clearTimeout(slow); }
+    finally { checkingSession = false; clearTimeout(slow); }
     if (generation !== accountGeneration) return;
     if (!session) {
       if (sessionError && remembered && remembered === storedAccount() && isNetErr(sessionError)) {
         useAccount(remembered);
-        if (cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); return; }
+        if (await cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); return; }
         return showRememberedConnectionError();
       }
       useAccount(null);
@@ -187,7 +190,7 @@
     try {
       useAccount(session.user.id);
       // Только после проверки своей сессии: быстрый показ собственного кэша, обновление в фоне.
-      if (cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); refresh(true); return; }
+      if (await cacheLoad()) { st.cacheStale = true; applyQueue(); showApp(); refresh(true); return; }
       if (!(await loadAll())) return;
       lastLoad = Date.now();
       showApp();
@@ -245,8 +248,9 @@
   async function loadAll() {
     const owner = accountId;
     if (!owner) return false;
-    if (!navigator.onLine && cacheLoad()) { st.cacheStale = true; applyQueue(); offlineBar(); return true; }
-    if (st.me && navigator.onLine) await flush();
+    if (!navigator.onLine && await cacheLoad()) { st.cacheStale = true; applyQueue(); offlineBar(); return true; }
+    // Старая запись не должна удерживать получение уже доступных свежих данных.
+    if (st.me && navigator.onLine) flush().catch(error => { if (window.document && owner === accountId) A.toast(humanError(error), true); });
     if (owner !== accountId) return false;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
@@ -257,7 +261,7 @@
     if (owner !== accountId) return false;
     if (r.error) {
       if (isNetErr(r.error)) {
-        if (cacheLoad()) { st.cacheStale = true; applyQueue(); offlineBar(); return true; }
+        if (await cacheLoad()) { st.cacheStale = true; applyQueue(); offlineBar(); return true; }
         if (!st.me) { showRememberedConnectionError(); return false; }
         // Уже показанные данные остаются доступными и без записанного кэша.
         // Временный HTTP 401 GitHub не означает отзыв учётной записи магазина.
@@ -287,7 +291,8 @@
     return true;
   }
   async function signOutClean(msg) {
-    try { localStorage.removeItem(CKEY); } catch { /* */ }
+    const owner = accountId;
+    if (owner) await localCopy.remove('copy', owner).catch(() => {});
     useAccount(null);
     await sb.auth.signOut({ scope: 'local' }).catch(() => {});
     showLogin(msg);
@@ -1480,9 +1485,10 @@
     $('theme').addEventListener('click', (e) => { const k = e.target.closest('button')?.dataset.k; if (k) { A.haptic(); A.setTheme(k); renderMore(); } });
     $('fz').addEventListener('click', (e) => { const k = e.target.closest('button')?.dataset.k; if (k) { A.haptic(); A.setFz(k); renderMore(); } });
     $('logout').addEventListener('click', async () => {
+      const owner = accountId;
       const { error } = await sb.auth.signOut({ scope: 'local' });
       if (fail(error)) return;
-      try { localStorage.removeItem(CKEY); } catch { /* */ }
+      if (owner) await localCopy.remove('copy', owner).catch(() => {});
       useAccount(null); showLogin();
     });
   }
@@ -1496,29 +1502,32 @@
   const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
   const isNetErr = (e) => !navigator.onLine || e?.retryable === true || e?.status === 0 || e?.name === 'AbortError' ||
     /Failed to fetch|NetworkError|Load failed|network|fetch|AbortError|aborted/i.test(e?.message || String(e || ''));
-  let accountId = null, queue = [], queueBlocked = false, queueWork = Promise.resolve();
+  let accountId = null, queue = [], queueBlocked = false, queueWork = Promise.resolve(), queueReady = Promise.resolve(), queueReadFailed = false, reviewItems = [];
   let cacheWriteFailed = false, cacheCopyExists = false, cacheCopyAt = null;
+  let cacheSerial = 0;
   const queueKey = (owner) => `${QKEY}:${sb.auth.storageKey}:${owner}`;
-  function readQueue(key) {
-    try {
-      const items = JSON.parse(localStorage.getItem(key) || 'null');
-      return Array.isArray(items) ? items : null;
-    } catch { return null; }
-  }
-  const payoutReviews = () => accountId ? readQueue(queueKey(accountId) + ':payout-review') || [] : [];
-  function prepareQueue(items, owner) {
+  const localCopy = A.localCopy = window.LocalCopyService.create({project:sb.auth.storageKey,repository:window.LocalCopyRepository.create({project:sb.auth.storageKey,currentOwner:storedAccount,normalizeCopy:window.LocalCopyService.normalize,
+    legacy:(slot,owner)=>slot==='copy'?CKEY:queueKey(owner)+(slot==='review'?':payout-review':'')})});
+  const payoutReviews = () => accountId ? reviewItems : [];
+  async function prepareQueue(items, owner) {
     const { ready, review } = A.reviewPayoutQueue(items);
     if (!review.length) return items;
-    const key = queueKey(owner) + ':payout-review', prior = readQueue(key) || [];
+    const prior = await localCopy.read('review', owner) || [];
     const byId = new Map([...prior, ...review].map((w) => [w.id, w]));
     // Сначала сохраняем исходные команды; только после этого убираем неподтверждённый статус.
-    localStorage.setItem(key, JSON.stringify([...byId.values()]));
-    saveQueue(ready, owner);
+    const reviews = [...byId.values()];
+    await localCopy.write('review', owner, reviews);
+    if (owner === accountId) reviewItems = reviews;
+    await saveQueue(ready, owner);
     return ready;
   }
-  function finishPayoutReview(id) {
+  async function finishPayoutReview(id) {
+    const owner = accountId;
     try {
-      localStorage.setItem(queueKey(accountId) + ':payout-review', JSON.stringify(payoutReviews().filter((w) => w.id !== id)));
+      const reviews = payoutReviews().filter((w) => w.id !== id);
+      await localCopy.write('review', owner, reviews);
+      if (owner !== accountId) return;
+      reviewItems = reviews;
       offlineBar();
     } catch { A.toast('Не удалось сохранить результат проверки на устройстве', true); }
   }
@@ -1544,36 +1553,41 @@
       st.tab = 'payouts';
       st.one = { stats: null, rows: null, view: 'reps', flt: 'all', limit: 150, seq: st.one.seq + 1 };
     }
-    accountId = owner; st.me = null; st.lastSync = null; queue = []; queueBlocked = false;
+    accountId = owner; st.me = null; st.lastSync = null; queue = []; queueBlocked = false; queueReadFailed = false; reviewItems = []; cacheSerial++;
     cacheWriteFailed = false; cacheCopyExists = false; cacheCopyAt = null; offlineBar();
     clearTimeout(preferenceTimer); st.workbenchLoaded = false; st.workspace = {}; st.favorites = []; st.scroll = {}; st.workFilter = {}; st.tableMode = {};
     st.q = { orders: '', payouts: '', dir: '' }; st.seg = { today: 'today', orders: 'wait', payouts: 'to_pay', dir: 'reps' }; st.per = { orders: A.period('week'), payouts: A.period('month'), one: A.period('month'), hist: A.period('week') };
-    if (!owner) return;
-    const key = queueKey(owner);
-    const saved = readQueue(key);
-    if (saved) {
-      try { queue = prepareQueue(saved, owner); }
-      catch { queue = saved; queueBlocked = true; }
-      return;
-    }
+    queueReady = owner ? loadOwnerQueue(owner).catch(() => { if (owner === accountId) { queueReadFailed = queueBlocked = true; offlineBar(); } }) : Promise.resolve();
+  }
+  async function loadOwnerQueue(owner) {
+    const saved = await localCopy.read('queue', owner);
+    const reviews = await localCopy.read('review', owner);
+    if (owner !== accountId) return;
+    reviewItems = reviews || [];
+    if (saved) { const ready = await prepareQueue(saved, owner); if (owner === accountId) queue = ready; return; }
     // Старая очередь переносится только при совпадении сохранённой учётной записи.
     try {
-      const cache = JSON.parse(localStorage.getItem(CKEY) || 'null');
-      const legacy = readQueue(QKEY);
-      if (cacheMatches(cache) && legacy?.length) {
-        localStorage.setItem(key, JSON.stringify(legacy));
-        queue = prepareQueue(legacy, owner);
-        localStorage.removeItem(QKEY);
+      const cache = await localCopy.read('copy', owner), raw = localStorage.getItem(QKEY), legacy = JSON.parse(raw || 'null');
+      if (owner === accountId && cacheMatches(cache) && Array.isArray(legacy) && legacy.length) {
+        await saveQueue(legacy, owner);
+        const ready = await prepareQueue(legacy, owner);
+        if (owner !== accountId) return;
+        queue = ready;
+        if (localStorage.getItem(QKEY) === raw) localStorage.removeItem(QKEY);
       }
     } catch { /* исходная очередь остаётся доступной после освобождения места */ }
   }
-  function saveQueue(items, owner) {
-    try { localStorage.setItem(queueKey(owner), JSON.stringify(items)); }
+  async function saveQueue(items, owner) {
+    try { await localCopy.write('queue', owner, items); }
     catch { throw new Error('Не удалось сохранить очередь на устройстве. Освободите место и повторите действие.'); }
     if (owner === accountId) { queue = items; offlineBar(); }
   }
   function withQueue(owner, run) {
-    const work = () => navigator.locks ? navigator.locks.request(queueKey(owner), run) : run();
+    const ready = queueReady;
+    const work = async () => { await ready;
+      if (owner !== accountId) throw new Error('Учётная запись изменилась');
+      if (queueReadFailed) { await loadOwnerQueue(owner); queueReadFailed = false; }
+      return navigator.locks ? navigator.locks.request(queueKey(owner), run) : run(); };
     const next = queueWork.then(work);
     queueWork = next.catch(() => {});
     return next;
@@ -1635,7 +1649,7 @@
         } catch (e) { if (!isNetErr(e)) throw e; }
       }
       if (queueBlocked || owner !== accountId) throw new Error('Очередь изменений не отправлена. Проверьте связь и обновите список.');
-      saveQueue([...queue, w], owner);
+      await saveQueue([...queue, w], owner);
       applyLocal(w, true); cacheSave();
       return { id: w.id, offline: true };
     });
@@ -1646,15 +1660,15 @@
   }
   async function flushQueue(owner) {
     if (owner !== accountId) return 0;
-    try { queue = prepareQueue(readQueue(queueKey(owner)) || queue, owner); }
-    catch { queueBlocked = true; A.toast('Не удалось сохранить прежние отметки. Освободите место на устройстве', true); return 0; }
+    try { const ready = await prepareQueue(await localCopy.read('queue', owner) || queue, owner); if (owner !== accountId) return 0; queue = ready; }
+    catch { if (owner === accountId) { queueBlocked = true; if (window.document) A.toast('Не удалось прочитать или сохранить очередь. Не очищайте данные сайта', true); } return 0; }
     let sent = 0;
     // Передаём небольшими порциями: новая запись не ждёт всю прежнюю очередь.
     while (sent < 4 && queue.length && navigator.onLine && owner === accountId) {
       const items = queue;
       try {
         const data = await send(items[0], owner, {background:true});
-        saveQueue(items.slice(1), owner);
+        await saveQueue(items.slice(1), owner);
         if (owner === accountId) { if(data?._queued)applyLocal(items[0],true);else applyServerWrite(items[0], data); cacheSave(); queueBlocked = false; }
         sent++;
       }
@@ -1673,25 +1687,33 @@
     // Даже при переполненном хранилище прежняя очередь не изображает неподтверждённую выдачу.
     for (const w of A.reviewPayoutQueue(queue).ready) applyLocal(w, true);
   }
-  function cacheSave() {
+  async function cacheSave() {
     if (!accountId || st.me?.user_id !== accountId) return;
+    const owner = accountId, serial = ++cacheSerial;
     try {
       const savedAt = new Date().toISOString();
-      localStorage.setItem(CKEY, JSON.stringify({ project: sb.auth.storageKey, savedAt, lastSync: st.lastSync || null, historyFrom: loadedFrom, me: st.me, reps: st.reps, stores: st.stores, orders: st.orders, payouts: st.payouts, access: st.access, repUsers: st.repUsers, staff: st.staff, unrec: st.unrec, open1c: st.open1c, dbMb: st.dbMb }));
+      await localCopy.write('copy', owner, { project: sb.auth.storageKey, savedAt, lastSync: st.lastSync || null, historyFrom: loadedFrom, me: st.me, reps: st.reps, stores: st.stores, orders: st.orders, payouts: st.payouts, access: st.access, repUsers: st.repUsers, staff: st.staff, unrec: st.unrec, open1c: st.open1c, dbMb: st.dbMb });
+      if (owner !== accountId || serial !== cacheSerial) return true;
       cacheWriteFailed = false; cacheCopyExists = true; cacheCopyAt = savedAt;
     } catch {
+      if (owner !== accountId || serial !== cacheSerial) return false;
       cacheWriteFailed = true; cacheCopyExists = false; cacheCopyAt = null;
       // Прежняя копия остаётся доступной; её дату нельзя выдавать за свежую.
       try {
-        const saved = JSON.parse(localStorage.getItem(CKEY) || 'null');
+        const saved = await localCopy.read('copy', owner);
+        if (owner !== accountId || serial !== cacheSerial) return false;
         if (cacheMatches(saved) && saved.me.active === true && ['admin','employee'].includes(saved.me.role)) { cacheCopyExists = true; cacheCopyAt = saved.savedAt || null; }
       } catch { /* предупреждение сохраняется и при отказе чтения */ }
     }
     offlineBar(); return !cacheWriteFailed;
   }
-  function cacheLoad() {
+  async function cacheLoad(valid = () => true) {
+    const owner = accountId;
+    if (!owner) return false;
     try {
-      const c = JSON.parse(localStorage.getItem(CKEY) || 'null');
+      await queueReady;
+      const c = await localCopy.read('copy', owner);
+      if (owner !== accountId || !valid()) return false;
       if (!cacheMatches(c)) return false;
       Object.assign(st, c);
       resetRange(typeof c.historyFrom === 'string' && (c.historyFrom === HISTORY_START || /^\d{4}-\d\d-\d\d$/.test(c.historyFrom)) && c.historyFrom <= A.today() ? c.historyFrom : undefined);
@@ -1700,6 +1722,7 @@
   }
   // Полоска «нет сети»
   function offlineBar() {
+    if (!window.document) return;
     let bar = $('offline');
     if (!bar) { bar = document.createElement('div'); bar.id = 'offline'; bar.className = 'offline-bar'; bar.setAttribute('role','status'); document.body.append(bar); }
     const off = !navigator.onLine, n = queue.length;
@@ -1710,9 +1733,11 @@
     const copy = !cacheWriteFailed ? '' : cacheCopyExists
       ? `Копия на устройстве не обновлена. Аварийный Excel использует прежнюю копию: ${stamp}. Освободите место и повторите обновление`
       : 'Копия на устройстве не сохранена. Аварийный Excel пока недоступен. Освободите место и повторите обновление';
-    bar.textContent = [connection, copy].filter(Boolean).join(' · ');
+    let legacyQueue = false; try { legacyQueue = !!localStorage.getItem(QKEY); } catch { /* предупреждение о недоступной очереди показывается отдельно */ }
+    const protection = queueReadFailed ? 'Не удалось прочитать местную очередь. Не очищайте данные сайта' : localCopy.warning(accountId) || legacyQueue ? 'Часть прежних сведений ещё не защищена: перенос не завершён. Исходные данные сохранены; не очищайте данные сайта' : '';
+    bar.textContent = [connection, copy, protection].filter(Boolean).join(' · ');
     bar.onclick = reviews && isAdmin() ? payoutQueueReview : st.cacheStale ? () => updates.tick(true) : null;
-    bar.classList.toggle('show', !!(st.me && (off || n || reviews || st.cacheStale || cacheWriteFailed)));
+    bar.classList.toggle('show', !!(st.me && (off || n || reviews || st.cacheStale || cacheWriteFailed || protection)));
   }
   window.addEventListener('online', async () => { offlineBar(); if (!st.me && storedAccount()) { await boot(); return; } await refresh(true); offlineBar(); });
   window.addEventListener('offline', offlineBar);
@@ -1748,7 +1773,7 @@
         if (!result.data || result.data.id !== row.id) throw new Error('Сервер не подтвердил изменение. Обновите список');
         if (owner !== accountId) return;
         applyServerWrite({ table: 'payouts', id: row.id }, result.data);
-        finishPayoutReview(row.id);
+        await finishPayoutReview(row.id);
         cacheSave(); rerender(); A.haptic();
         A.toast(paid ? 'Деньги выданы' : 'Отметка о выдаче отменена');
       });

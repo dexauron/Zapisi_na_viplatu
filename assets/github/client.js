@@ -4,6 +4,17 @@
 const P=root.SverkaGitProtocol,UUID=/^[a-f0-9-]{36}$/i;
 const clone=value=>JSON.parse(JSON.stringify(value));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const aborted=()=>new DOMException('Aborted','AbortError');
+function waitForSignal(work,signal){
+ if(!signal)return work;
+ // Отмена завершает ожидание страницы, но не стирает уже сохранённую команду.
+ return new Promise((resolve,reject)=>{
+  const stop=()=>{signal.removeEventListener('abort',stop);reject(aborted());};
+  signal.addEventListener('abort',stop,{once:true});
+  Promise.resolve(work).then(value=>{signal.removeEventListener('abort',stop);resolve(value);},error=>{signal.removeEventListener('abort',stop);reject(error);});
+  if(signal.aborted)stop();
+ });
+}
 const readonly=new Set(['rep_history','summary_stats','open_invoices','docs_stats','find_invoices','search_invoices','check_supplier_balances','get_debt_check','export_debt_check','debt_check_history']);
 const deps={rep_history:['orders','payouts','docs'],summary_stats:['docs'],open_invoices:['docs','payouts'],docs_stats:['docs'],find_invoices:['docs','payouts'],search_invoices:['docs','payouts'],check_supplier_balances:['docs','reps'],get_debt_check:['docs','reps','debt_checks','debt_check_suppliers','debt_check_items'],export_debt_check:['docs','reps','debt_checks','debt_check_suppliers','debt_check_items'],debt_check_history:['reps','debt_check_items','debt_check_events']};
 async function uploadBytes(operation,{compress=true}={}){
@@ -151,9 +162,15 @@ class Client{
    await this.session.access(kind,token);await this.configure();this.linkIdentity={kind,token};
   }
  }
- async run(operation,{signal,owner=null,authorization,background=false}={}){
+ run(operation,options={}){
+  if(options.signal?.aborted)return Promise.reject(aborted());
+  return waitForSignal(this.perform(operation,options),options.signal);
+ }
+ async perform(operation,{signal,owner=null,authorization,background=false}={}){
   if(operation.type==='rpc'&&['get_rep_data','confirm_receipt','get_payout_schedule'].includes(operation.name))await this.link(operation.name==='get_payout_schedule'?'shared':'link',operation.args?.p_token);
   else await this.ensure();
+  // Пока восстанавливался вход, ожидание могло закончиться до создания команды.
+  if(signal?.aborted)throw aborted();
   const current=this.session.require();
   if(owner&&current.identity.user?.id!==owner||authorization&&authorization!=='Bearer github:'+current.profile.id)throw P.error('SESSION_CHANGED');
   const read=operation.type==='table'&&operation.action==='select'||operation.type==='rpc'&&(readonly.has(operation.name)||['app_bootstrap','my_rep_data','get_rep_data','get_payout_schedule'].includes(operation.name)||operation.name==='shared_link_token'&&!operation.args.p_reset);

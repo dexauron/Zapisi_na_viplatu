@@ -21,7 +21,15 @@ function create({project,currentOwner,legacy,storage=root.localStorage,indexedDB
   return opened;
  }
  async function get(table,name){const d=await db();return new Promise((resolve,reject)=>{const r=d.transaction(table,'readonly').objectStore(table).get(name);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
- async function put(table,name,value,{add=false}={}){const d=await db();return new Promise((resolve,reject)=>{const t=d.transaction(table,'readwrite'),s=t.objectStore(table);if(value===undefined)s.delete(name);else if(add)s.add(value,name);else s.put(value,name);t.oncomplete=resolve;t.onerror=t.onabort=()=>reject(t.error||new Error('Не удалось сохранить копию'));});}
+ const sameEnvelope=(a,b)=>!a&&!b||a&&b&&a.format===b.format&&a.iv?.length===b.iv?.length&&a.iv.every((n,i)=>n===b.iv[i]);
+ async function put(table,name,value,{add=false,expected}={}){
+  const d=await db();return new Promise((resolve,reject)=>{
+   const t=d.transaction(table,'readwrite'),s=t.objectStore(table);let conflict=false;
+   const save=()=>{if(value===undefined)s.delete(name);else if(add)s.add(value,name);else s.put(value,name);};
+   if(expected){const r=s.get(name);r.onsuccess=()=>{if(!sameEnvelope(r.result,expected.value)){conflict=true;t.abort();}else save();};}else save();
+   t.oncomplete=resolve;t.onerror=t.onabort=()=>reject(conflict?Object.assign(new Error('Местные сведения изменились в другой вкладке. Повторите действие.'),{code:'LOCAL_COPY_CHANGED'}):t.error||new Error('Не удалось сохранить копию'));
+  });
+ }
  function deviceKey(owner){
   const own=scope(owner);
   if(!keys.has(own))keys.set(own,(async()=>{
@@ -53,17 +61,24 @@ function create({project,currentOwner,legacy,storage=root.localStorage,indexedDB
   // Снимок делается до ожидания: следующие изменения не изменяют уже начатую копию.
   const bytes=new TextEncoder().encode(JSON.stringify(clean(slot,value))),old=legacyValue(slot,owner);
   if(old?.error&&slot!=='copy')throw old.error;
-  return serialize(slot,owner,async()=>{
+  return serialize(slot,owner,()=>persist(slot,owner,bytes,old));
+ }
+ async function persist(slot,owner,bytes,old,expected){
    check(owner);const key=await deviceKey(owner),iv=crypto.getRandomValues(new Uint8Array(12));check(owner);
    const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:context(slot,owner)},key,bytes);check(owner);
-   await put('items',id(slot,owner),{format:FORMAT,iv,data});check(owner);
+   await put('items',id(slot,owner),{format:FORMAT,iv,data},{expected});check(owner);
    warnings.delete(id(slot,owner));if(old?.error)warnings.add(id(slot,owner));
    // Исходник удаляется лишь после успешной транзакции и только если он не изменился.
    if(old&&!old.error&&storage.getItem(old.name)===old.raw)try{storage.removeItem(old.name);}catch{warnings.add(id(slot,owner));}
-  });
  }
  async function read(slot,owner){
-  check(owner);await works.get(id(slot,owner))?.catch(()=>{});check(owner);
+  check(owner);
+  // Чтение и перенос — одна операция между вкладками. Иначе поздний перенос
+  // старого снимка может затереть уже сохранённую новую команду.
+  return serialize(slot,owner,()=>readLocked(slot,owner));
+ }
+ async function readLocked(slot,owner,attempt=0){
+  check(owner);
   const old=legacyValue(slot,owner);let envelope;
   try{envelope=await get('items',id(slot,owner));}catch(error){if(!old?.value)throw error;}
   check(owner);let value=null;
@@ -76,13 +91,15 @@ function create({project,currentOwner,legacy,storage=root.localStorage,indexedDB
    if(old.error){warnings.add(id(slot,owner));if(!value)throw old.error;check(owner);return clean(slot,value);}
    if(slot==='copy')value=!value||!value.savedAt||old.value.savedAt&&old.value.savedAt>=value.savedAt?old.value:value;
    else{const seen=new Set(),merged=[];for(const row of [...old.value,...(value||[])]){const k=JSON.stringify(row);if(!seen.has(k)){seen.add(k);merged.push(row);}}value=merged;}
-   try{await write(slot,owner,value);}catch{check(owner);warnings.add(id(slot,owner));}
+   // Сравнение и запись в одной транзакции защищают перенос и без Web Locks.
+   try{const bytes=new TextEncoder().encode(JSON.stringify(clean(slot,value)));await persist(slot,owner,bytes,old,{value:envelope});}
+   catch(error){check(owner);if(error.code==='LOCAL_COPY_CHANGED'){if(attempt<3)return readLocked(slot,owner,attempt+1);throw error;}warnings.add(id(slot,owner));}
   }
   check(owner);return value?clean(slot,value):null;
  }
  async function remove(slot,owner){
-  if(!owner)return;await works.get(id(slot,owner))?.catch(()=>{});
-  await put('items',id(slot,owner),undefined);forgetLegacy(slot,owner);warnings.delete(id(slot,owner));
+  if(!owner)return;
+  return serialize(slot,owner,async()=>{await put('items',id(slot,owner),undefined);forgetLegacy(slot,owner);warnings.delete(id(slot,owner));});
  }
  return {read,write,remove,warning:owner=>['copy','queue','review'].some(slot=>warnings.has(id(slot,owner)))};
 }

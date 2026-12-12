@@ -62,3 +62,19 @@ test('Неполная прежняя копия получает пустые �
  const service=require('../assets/services/local-copy.js').create({repository:f.repo,project:'fixture-project'});
  await service.write('copy','fixture-owner',value);const saved=await service.read('copy','fixture-owner');assert.deepEqual(saved.orders,[]);assert.deepEqual(saved.reps,[]);assert.deepEqual(saved.payouts,[]);assert.deepEqual(saved.access,[]);
 });
+for(const locked of [true,false])test('Перенос прежней очереди не стирает новую команду другой вкладки '+(locked?'с Web Locks':'без Web Locks'),{timeout:3000},async t=>{
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'navigator'),pending=new Map();
+ const locks={request(name,run){const work=(pending.get(name)||Promise.resolve()).catch(()=>{}).then(run);pending.set(name,work);return work;}};
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:locked?{locks}:{}});
+ t.after(()=>{if(descriptor)Object.defineProperty(globalThis,'navigator',descriptor);else delete globalThis.navigator;});
+ const f=fixture(),old={id:'legacy-order'},next={id:'new-order'};
+ await f.repo.write('queue','fixture-owner',[]);f.values.set('legacy-fixture-owner-queue',JSON.stringify([old]));
+ let release,entered;const hold=new Promise(r=>release=r),started=new Promise(r=>entered=r);
+ const subtle=new Proxy(crypto.subtle,{get(target,name){if(name==='decrypt')return async(...args)=>{entered();await hold;return target.decrypt(...args);};const v=Reflect.get(target,name,target);return typeof v==='function'?v.bind(target):v;}});
+ const migrating=create({...f.options,crypto:{subtle,getRandomValues:a=>crypto.getRandomValues(a)}}).read('queue','fixture-owner');
+ await started;
+ const writing=create(f.options).write('queue','fixture-owner',[old,next]);
+ await Promise.race([writing,new Promise(r=>setTimeout(r,100))]);release();
+ await Promise.all([migrating,writing]);
+ assert.deepEqual(await create(f.options).read('queue','fixture-owner'),[old,next]);
+});

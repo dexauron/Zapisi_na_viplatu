@@ -4,7 +4,7 @@ const PREVIOUS = 'sverka-shell-v2';
 const SCOPE = new URL(self.registration.scope);
 const PAGES = new Set(['', 'app.html', 'index.html', 'list.html', 'admin.html', 'data.html', 'recovery.html']);
 // Для первой аварийной выгрузки не нужен прежний удачный запуск Excel.
-const RECOVERY = ['recovery.html', 'assets/config.js', 'assets/github/protocol.js', 'assets/github/storage.js', 'assets/repositories/recovery.js', 'assets/services/recovery.js', 'assets/services/excel.js', 'assets/recovery.js', 'assets/excel-worker.js', 'vendor/xlsx.core.min.js'];
+const RECOVERY = ['recovery.html', 'assets/config.js', 'assets/github/protocol.js', 'assets/github/storage.js', 'assets/repositories/local-copy.js', 'assets/repositories/recovery.js', 'assets/services/recovery.js', 'assets/services/excel.js', 'assets/recovery.js', 'assets/excel-worker.js', 'vendor/xlsx.core.min.js'];
 self.addEventListener('install', event => event.waitUntil((async()=>{
   const cache=await caches.open(CACHE).catch(()=>null);
   if(cache)await Promise.all(RECOVERY.map(async path=>{

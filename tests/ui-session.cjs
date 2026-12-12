@@ -28,7 +28,7 @@ const {fixture,server}=require('./ui-payouts.cjs'),assert=require('node:assert/s
   // Проверяем случай, когда браузер не смог сохранить локальную копию данных.
   const f=await fixture('http://127.0.0.1:'+server.address().port,'/app.html',390);windows.push(f.dom.window);
   await f.until(()=>!f.doc.querySelector('#nav').classList.contains('hidden'));
-  f.dom.window.localStorage.removeItem('sverka-cache');
+  await f.dom.window.App.localCopy.remove('copy',JSON.parse(f.dom.window.localStorage.getItem('sb-fixture-auth-token')).user.id);
   const sb=f.dom.window.App.sb,original=sb.rpc.bind(sb);let requested=false;
   sb.rpc=(name,...args)=>name==='app_bootstrap'?{abortSignal:async()=>{requested=true;return {data:null,status:401,error:{code:'GITHUB_401',retryable:true,message:'Нет связи с хранилищем'}};}}:original(name,...args);
   f.dom.window.dispatchEvent(new f.dom.window.Event('online'));

@@ -6,6 +6,7 @@ const config={STORAGE_MODE:'github',GITHUB_STORE:'fixture',SUPABASE_URL:'https:/
 const profile={id:'fixture-actor',readKey:Buffer.alloc(32,7).toString('base64')};
 const seed=(role='admin')=>({project:keys(config).auth,me:{user_id:'fixture-owner',role,active:true},lastSync:'2026-12-10T10:00:00Z',savedAt:'2026-12-11T08:00:00Z',historyFrom:'2026-09-11',reps:[{id:'rep',full_name:'Тестовый представитель',company:'ИП Тест',secret:'must-not-export'}],stores:[],orders:[],payouts:[{id:'00001234567890123456789',rep_id:'rep',amount:'123.45',invoice_no:'00007',status:'to_pay',payout_date:'2026-12-11',comment:'=HYPERLINK("https://fixture.invalid")'}],access:[{key:'must-not-export'}]});
 function fixture(cache=seed()){
+ globalThis.indexedDB=new (require('fake-indexeddb').IDBFactory)();
  const values=new Map([[keys(config).cache,JSON.stringify(cache)],[keys(config).auth,JSON.stringify({format:'sverka.github.session.v1',user:{id:'fixture-owner'},sealed:{actor:profile.id}})]]);
  const storage={get length(){return values.size;},key:i=>[...values.keys()][i],getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v)};
  return {storage,values,repo:create({config,storage,openProfile:async()=>profile})};

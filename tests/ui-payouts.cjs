@@ -40,6 +40,8 @@ async function fixture(base, target, width, options = {}) {
   const dom = await JSDOM.fromURL(base + target, {
     resources: 'usable', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: console,
     beforeParse(w) {
+      w.indexedDB = new (require('fake-indexeddb').IDBFactory)();
+      Object.defineProperty(w,'crypto',{configurable:true,value:require('node:crypto').webcrypto});
       const NativeDate = w.Date;
       w.Date = class extends NativeDate { constructor(...args) { super(...(args.length ? args : ['2026-11-20T07:00:00Z'])); } static now() { return new NativeDate('2026-11-20T07:00:00Z').getTime(); } };
       Object.assign(w, { TextEncoder, TextDecoder, Request, Response, Headers, AbortController,
@@ -75,7 +77,8 @@ async function fixture(base, target, width, options = {}) {
   const doc = dom.window.document;
   const until = async (condition) => { for(let i=0;i<400;i++){if(condition())return;await new Promise(r=>setTimeout(r,20));} throw new Error('DOM timeout: '+doc.body.textContent.slice(0,1200)+'; '+errors.join('; ')); };
   const click = selector => { const e = doc.querySelector(selector); assert.ok(e, 'Нет элемента '+selector); e.click(); };
-  return { dom, doc, state, errors, until, click };
+  const copy = () => dom.window.App?.localCopy?.read('copy',adm);
+  return { dom, doc, state, errors, until, click, copy };
 }
 
 module.exports = { fixture, server, adm, rep, ids };

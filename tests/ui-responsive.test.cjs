@@ -6,6 +6,13 @@ test.before(async()=>new Promise(r=>server.listen(0,'127.0.0.1',r)));
 test.after(()=>new Promise(r=>server.close(r)));
 const base=()=> 'http://127.0.0.1:'+server.address().port;
 const wait=async condition=>{for(let i=0;i<50;i++){if(condition())return true;await new Promise(r=>setTimeout(r,20));}return false;};
+function denyCopyWrites(w,blocked,failed=()=>{}){
+ w.document.addEventListener('load',event=>{
+  if(event.target.tagName!=='SCRIPT'||!event.target.src.includes('/repositories/local-copy.js'))return;
+  const create=w.LocalCopyRepository.create;
+  w.LocalCopyRepository.create=options=>{const r=create(options),write=r.write;r.write=async(slot,...args)=>{if(slot==='copy'&&blocked()){failed();throw new w.DOMException('fixture quota','QuotaExceededError');}return write(slot,...args);};return r;};
+ },true);
+}
 test('Обычная форма закрывается после местного сохранения и не ждёт подтверждения прежней очереди',async()=>{
  let release;const network=new Promise(r=>release=r),writes=[];
  const f=await fixture(base(),'/app.html',390,{setup(w){
@@ -20,7 +27,7 @@ test('Обычная форма закрывается после местног
   const amount=f.doc.querySelector('.sheet [name=amount]');amount.value='77,25';f.click('.sheet [data-act=save]');
   assert.ok(await wait(()=>!f.doc.querySelector('.sheet')),'Форма не должна ждать старые сетевые подтверждения');
   assert.ok(writes.length>=5);assert.ok(writes.every(o=>o.background));assert.match(f.doc.querySelector('.toast').textContent,/На устройстве.*ожидает подтверждения/);
-  const cache=JSON.parse(f.dom.window.localStorage.getItem('sverka-cache')),row=cache.payouts.find(p=>p.id===ids[1]);
+  const cache=await f.copy(),row=cache.payouts.find(p=>p.id===ids[1]);
   assert.equal(row.amount,77.25);assert.equal(row._pending,true);assert.ok(cache.lastSync);assert.ok(cache.savedAt);assert.equal(f.state.calls,0);assert.deepEqual(f.errors,[]);
  }finally{release();f.dom.window.close();}
 });
@@ -50,9 +57,9 @@ test('Прежняя обычная выгрузка подгружает нов
 });
 test('Отказ записи местной копии виден на рабочем экране, даже если общая база загрузилась',async()=>{
  let failed=0;
- const f=await fixture(base(),'/app.html',390,{setup(w){const set=w.Storage.prototype.setItem;w.Storage.prototype.setItem=function(key,value){if(key==='sverka-cache'){failed++;throw new w.DOMException('fixture quota','QuotaExceededError');}return set.call(this,key,value);};}});
+ const f=await fixture(base(),'/app.html',390,{setup(w){denyCopyWrites(w,()=>true,()=>failed++);}});
  try{
-  await f.until(()=>f.doc.querySelector('[data-pay]'));assert.ok(failed>0);
+  await f.until(()=>f.doc.querySelector('[data-pay]')&&failed>0);await f.until(()=>/копия.*не сохранена/i.test(f.doc.querySelector('#offline')?.textContent));
   const bar=f.doc.querySelector('#offline');assert.ok(bar.classList.contains('show'));
   assert.match(bar.textContent,/копия.*не сохранена/i);assert.match(bar.textContent,/Excel.*недоступен/i);
   assert.equal(f.dom.window.localStorage.getItem('sverka-cache'),null);
@@ -64,21 +71,21 @@ test('Отказ записи местной копии виден на рабо
 test('При переполнении остаются прежняя копия и её настоящая дата; успешная запись снимает предупреждение',async()=>{
  const old={project:'sb-fixture-auth-token',me:{user_id:adm,role:'admin',active:true},reps:[],stores:[],orders:[],payouts:[],savedAt:'2026-11-19T10:00:00Z',lastSync:'2026-11-19T09:00:00Z'};
  let fail=true;
- const f=await fixture(base(),'/app.html',390,{cache:old,setup(w){const set=w.Storage.prototype.setItem;w.Storage.prototype.setItem=function(key,value){if(key==='sverka-cache'&&fail)throw new w.DOMException('fixture quota','QuotaExceededError');return set.call(this,key,value);};}});
+ const f=await fixture(base(),'/app.html',390,{cache:old,setup(w){denyCopyWrites(w,()=>fail);}});
  try{
-  await f.until(()=>f.doc.querySelector('[data-pay]'));
+  await f.until(()=>f.doc.querySelector('[data-pay]')&&/копия.*не обновлена/i.test(f.doc.querySelector('#offline')?.textContent));
   const bar=f.doc.querySelector('#offline');assert.ok(bar.classList.contains('show'));assert.match(bar.textContent,/копия.*не обновлена/i);assert.match(bar.textContent,/19\.11\.2026/);
-  assert.deepEqual(JSON.parse(f.dom.window.localStorage.getItem('sverka-cache')),old);
+  assert.deepEqual(JSON.parse(JSON.stringify(await f.copy())),{...old,access:[],repUsers:[],staff:[],unrec:null,open1c:null,dbMb:null});
   fail=false;f.dom.window.dispatchEvent(new f.dom.window.Event('online'));
-  await f.until(()=>JSON.parse(f.dom.window.localStorage.getItem('sverka-cache')).payouts.length===3);
+  await f.until(()=>!bar.classList.contains('show'));
   assert.ok(!bar.classList.contains('show'));assert.ok(!/не обновлена/.test(bar.textContent));
-  const saved=JSON.parse(f.dom.window.localStorage.getItem('sverka-cache'));assert.notEqual(saved.savedAt,old.savedAt);assert.equal(saved.me.user_id,adm);assert.equal(f.state.calls,0);assert.deepEqual(f.errors,[]);
+  const saved=await f.copy();assert.equal(saved.payouts.length,3);assert.notEqual(saved.savedAt,old.savedAt);assert.equal(saved.me.user_id,adm);assert.equal(f.state.calls,0);assert.deepEqual(f.errors,[]);
  }finally{f.dom.window.close();}
 });
 test('Предупреждение о копии не раскрывает дату другой учётки и исчезает после ручного выхода',async()=>{
- const f=await fixture(base(),'/app.html',390,{cache:{project:'another-project',me:{user_id:'another-user'},savedAt:'2001-02-03T10:00:00Z'},setup(w){const set=w.Storage.prototype.setItem;w.Storage.prototype.setItem=function(key,value){if(key==='sverka-cache')throw new w.DOMException('fixture quota','QuotaExceededError');return set.call(this,key,value);};}});
+ const f=await fixture(base(),'/app.html',390,{cache:{project:'another-project',me:{user_id:'another-user'},savedAt:'2001-02-03T10:00:00Z'},setup(w){denyCopyWrites(w,()=>true);}});
  try{
-  await f.until(()=>f.doc.querySelector('[data-pay]'));const bar=f.doc.querySelector('#offline');assert.ok(bar.classList.contains('show'));assert.ok(!/2001|03\.02/.test(bar.textContent));
+  await f.until(()=>f.doc.querySelector('[data-pay]')&&/копия.*не сохранена/i.test(f.doc.querySelector('#offline')?.textContent));const bar=f.doc.querySelector('#offline');assert.ok(bar.classList.contains('show'));assert.ok(!/2001|03\.02/.test(bar.textContent));
   f.click('#nav-more');f.click('#logout');await f.until(()=>!f.doc.querySelector('#login').classList.contains('hidden'));
   assert.ok(!bar.classList.contains('show'));assert.ok(!/Excel/.test(bar.textContent));assert.equal(f.state.calls,0);assert.deepEqual(f.errors,[]);
  }finally{f.dom.window.close();}

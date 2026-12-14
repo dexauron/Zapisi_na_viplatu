@@ -13,3 +13,17 @@ test('Без токена частота запросов учитывает л�
 test('Ошибка принудительного обновления повторяется и при неизменном SHA, с задержкой',async()=>{const f=fixture();f.fail(true);await f.w.tick(true);f.fail(false);await f.w.tick();assert.equal(f.reads,1);f.advance(60000);await f.w.tick();assert.deepEqual(f.applied,['first']);});
 test('Пока человек вводит данные, наблюдатель не расходует запросы GitHub',async()=>{const f=fixture();let calls=0;f.setHead('second');f.client.transport.head=async()=>{calls++;return 'second';};f.block(true);for(let i=0;i<8;i++){await f.w.tick();f.advance(5000);}assert.equal(calls,0);f.block(false);assert.equal(await f.w.tick(),true);assert.deepEqual(f.applied,['second']);});
 test('Публичный резерв чтения учитывает лимит запросов, даже если токен ещё сохранён',async()=>{const f=fixture();f.client.transport.publicReadUntil=200000;await f.w.tick();f.advance(20000);f.setHead('second');await f.w.tick();assert.equal(f.reads,0);f.advance(70000);await f.w.tick();assert.deepEqual(f.applied,['second']);});
+test('Прежняя копия проверяется повторно, даже если коммит хранилища не изменился',async()=>{
+ const f=fixture();let stale=true;f.w.stale=()=>stale;
+ f.w.apply=data=>{f.applied.push(data);stale=false;};
+ assert.equal(await f.w.tick(),true,'Тот же SHA не означает, что экран получил свежий набор');
+ assert.deepEqual(f.applied,['first']);f.advance(20000);
+ assert.equal(await f.w.tick(),false);assert.equal(f.reads,1,'Здоровый экран снова использует проверку SHA');
+});
+test('Неудачное восстановление прежней копии не объявляет успех и не снимает задержку повтора',async()=>{
+ const f=fixture();f.w.stale=()=>true;f.w.apply=()=>false;
+ assert.equal(await f.w.tick(),false);assert.equal(f.reads,1);assert.equal(f.w.pending,true);
+ assert.match(f.notices.at(-1),/повторим автоматически/);
+ await f.w.tick();assert.equal(f.reads,1);f.advance(20000);
+ f.w.apply=data=>f.applied.push(data);assert.equal(await f.w.tick(),true);assert.deepEqual(f.applied,['first']);
+});

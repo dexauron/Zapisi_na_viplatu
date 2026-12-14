@@ -2,8 +2,8 @@
 (function(root){
 'use strict';
 class Watcher{
- constructor({client,scope,read,apply,blocked=()=>false,notice=()=>{},now=()=>Date.now()}){
-  Object.assign(this,{client,scope,read,apply,blocked,notice,now});
+ constructor({client,scope,read,apply,blocked=()=>false,stale=()=>false,notice=()=>{},now=()=>Date.now()}){
+  Object.assign(this,{client,scope,read,apply,blocked,stale,notice,now});
   this.head=client?.transport?.latest?.sha||null;this.next=0;this.retryAt=0;this.busy=false;this.pending=false;this.stopped=false;
  }
  async tick(force=false){
@@ -19,7 +19,9 @@ class Watcher{
    this.next=this.now()+interval;
    const head=this.client?.transport?await this.client.transport.head():String(this.now());
    if(this.stopped||owner!==this.scope())return false;
-   if(!force&&head===this.head&&!this.pending){this.notice('');return false;}
+   // Тот же коммит ещё не подтверждает свежесть экрана: предыдущее ручное
+   // чтение могло оборваться и вернуть местную копию вне этого наблюдателя.
+   if(!force&&head===this.head&&!this.pending&&!this.stale()){this.notice('');return false;}
    this.pending=true;
    if(this.blocked()){this.notice('Есть новые данные · закройте карточку, чтобы обновить список');return false;}
    const data=await this.read();

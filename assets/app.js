@@ -2967,7 +2967,10 @@
     } finally { refreshing = false; }
   }
   const updates = A.watchUpdates({client:sb,scope:()=>accountId,
-    blocked:()=>!!bootWork||refreshing||!!document.querySelector('.sheet')||!!document.activeElement?.matches('input, textarea, select')||!!st.me&&(queue.length>0||sb.activeWork?.size>0),
+    // Ожидающие команды отражаются в loadAll поверх свежего набора. Они не
+    // блокируют повтор чтения, если сеть оборвалась без события offline/online.
+    blocked:()=>!!bootWork||refreshing||!!document.querySelector('.sheet')||!!document.activeElement?.matches('input, textarea, select'),
+    stale:()=>!st.me||st.cacheStale,
     read:async()=>null,apply:async()=>{
       // Как в каталоге: не ждём события online, если Wi-Fi есть, но первый
       // ответ хранилища оборвался. Наблюдатель сам повторяет сохранённый вход.

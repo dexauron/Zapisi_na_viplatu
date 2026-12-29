@@ -273,7 +273,9 @@
         showLogin(`Вход выполнен, но сервер не загрузил рабочие данные${details}. Обновите страницу, чтобы повторить загрузку.`);
         return false;
       }
-      fail(r.error); return !!st.me;
+      // Ошибка сервера не равна свежему ответу: сохранить экран, но отметить
+      // его устаревшим и дать наблюдателю повторить чтение.
+      st.cacheStale = true; offlineBar(); fail(r.error); return false;
     }
     const d = r.data || {};
     if (d.me?.user_id !== owner || !d.me.active) {
@@ -2803,7 +2805,7 @@
         ${field('Пароль', `<input name="password" type="text" autocomplete="new-password" value="${genPass()}">`)}
       </div>
       <button class="btn plain" type="button" data-act="gen">Другой пароль</button>
-      <div class="footer-note">Вход: ${E(site)} — логин и пароль. Представитель увидит только свои заказы, записи на выплату, накладные, оплаты, возвраты и долг. Пароль после сохранения не показывается — отправьте его сразу.</div>` });
+      <div class="footer-note">Вход: ${E(site)} — логин и пароль. Представитель увидит только свои заказы, записи на выплату, накладные, оплаты, возвраты и долг. Пароль после сохранения не показывается — отправьте его сразу. Новый вход доступен после подтверждения создания сервером.</div>` });
     const f = api.body; const v = (n) => f.querySelector(`[name=${n}]`).value.trim();
     onActs(api, { gen: () => { f.querySelector('[name=password]').value = genPass(); } });
     async function save(a) {
@@ -2915,7 +2917,7 @@
       ${!s ? `<button class="btn plain" type="button" data-act="gen">Сгенерировать пароль</button>` : ''}
       <button class="btn blue" type="button" data-act="save">${s ? 'Сохранить' : 'Создать'}</button>
       ${s && !self ? btn('toggle', s.active ? 'Отключить вход' : 'Включить вход', s.active ? 'red' : 'plain') + btn('remove', 'Удалить сотрудника', 'red') : ''}
-      <div class="footer-note">Передайте сотруднику логин и пароль лично. Пароль после сохранения не показывается.</div>` });
+      <div class="footer-note">Передайте сотруднику логин и пароль лично после подтверждения сохранения. Новый вход доступен после подтверждения создания сервером. Пароль после сохранения не показывается.</div>` });
     const f = api.body; const v = (n) => f.querySelector(`[name=${n}]`).value.trim();
     onActs(api, {
       save: () => save(api),

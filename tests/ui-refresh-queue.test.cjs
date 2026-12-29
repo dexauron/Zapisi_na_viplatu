@@ -91,3 +91,16 @@ test('После временного обрыва экран сам получ�
   assert.equal(f.state.calls,0);assert.deepEqual(f.errors,[]);
  }finally{f.dom.window.close();}
 });
+test('Ошибка чтения не объявляет старый экран обновлённым',async()=>{
+ let failed=false;
+ const f=await fixture('http://127.0.0.1:'+server.address().port,'/app.html',390,{setup:captureUpdates,respond:async url=>{
+  if(failed&&url.pathname.endsWith('/rpc/app_bootstrap'))return new Response(JSON.stringify({code:'INVALID_VIEW',message:'fixture error'}),{status:409,headers:{'Content-Type':'application/json'}});
+ }});
+ try{
+  await f.until(()=>!f.doc.querySelector('#nav').classList.contains('hidden'));
+  await new Promise(r=>setImmediate(r));failed=true;const watcher=f.dom.window.fixtureUpdates;
+  assert.equal(await watcher.tick(true),false);
+  assert.equal(watcher.pending,true);assert.match(f.doc.querySelector('#offline').textContent,/сохранённые данные/);
+  assert.ok(f.dom.window.localStorage.getItem('sb-fixture-auth-token'));
+ }finally{f.dom.window.close();}
+});

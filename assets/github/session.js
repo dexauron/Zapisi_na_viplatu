@@ -41,9 +41,9 @@ class Session{
  async signIn(login,password){
   this.signOut();const generation=this.generation;let reader;
   try{
-   const path=await loginPath(this.store,login),head=await this.head();
+   const path=await loginPath(this.store,login),head=await this.head({force:true});
    if(!/^[a-f0-9]{40}$/.test(head))throw P.error('INVALID_HEAD');
-   const envelope=await this.read(path,head);
+   let envelope;try{envelope=await this.read(path,head);}catch(e){if(e.code==='GITHUB_404')throw P.error('LOGIN_NOT_FOUND');throw e;}
    const unlock=envelope?.format===A?.FORMAT?A.unlock:V.unlock;
    const profile=await unlock(envelope,password,{store:this.store,actor:envelope?.audience??envelope?.actor,epoch:envelope?.revision??envelope?.epoch});
    if(generation!==this.generation)throw P.error('SESSION_CHANGED');

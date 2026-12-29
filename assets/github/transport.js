@@ -29,18 +29,19 @@ class Transport{
   if(!response.ok)throw Object.assign(P.error('GITHUB_'+response.status),{status:response.status});
   try{return await response.json();}catch(e){if(method==='GET'&&e.name==='SyntaxError')throw P.error('READ_UNAVAILABLE');throw e;}
  }
- async head({maxAge=15000}={}){
+ async head({maxAge=15000,force=false}={}){
   // Частые проверки квитанции разрешены только при рабочем служебном доступе.
   const age=this.token&&Date.now()>=this.publicReadUntil&&Number.isSafeInteger(maxAge)?Math.max(2000,Math.min(15000,maxAge)):15000;
-  if(this.latest&&Date.now()-this.latest.at<age)return this.latest.sha;
+  if(!force&&this.latest&&Date.now()-this.latest.at<age)return this.latest.sha;
   if(this.headWork)return this.headWork;
   this.headWork=(async()=>{const value=await this.api('/git/ref/heads/github-data'),sha=value.object?.sha;if(!/^[a-f0-9]{40}$/.test(sha||''))throw P.error('INVALID_HEAD');this.latest={sha,at:Date.now()};return sha;})();
   try{return await this.headWork;}finally{this.headWork=null;}
  }
  async read(path,head,{optional=false}={}){
   if(!/^data\/v1\/[a-zA-Z0-9_/-]+\.enc$/.test(path)||path.includes('..')||!/^[a-f0-9]{40}$/.test(head||''))throw P.error('INVALID_READ');
-  const id=head+':'+path;
-  if(this.reads.has(id))return this.reads.get(id);
+  const id=head+':'+path,requestId=id+':'+(optional?'optional':'required');
+  // Необязательная квитанция не должна возвращать null обязательному чтению.
+  if(this.reads.has(requestId))return this.reads.get(requestId);
   const work=(async()=>{
    let cached;try{cached=await this.cache?.get('ciphertext',id);}catch{}
    if(cached)return cached;
@@ -58,7 +59,10 @@ class Transport{
     // Резервный маршрут нужен и при обрыве тела после успешных HTTP-заголовков.
     value=await decode(response);
    }catch(e){
-    if(['STATE_TOO_LARGE','GITHUB_404'].includes(e.code))throw e;
+    if(e.code==='STATE_TOO_LARGE')throw e;
+    // Raw CDN может временно не видеть опубликованный коммит. Обязательное
+    // чтение проверяет тот же SHA через API прежде чем сообщить об отсутствии.
+    // Необязательные квитанции по-прежнему проверяются следующим опросом.
     // Тот же зафиксированный коммит; ключ авторизации передаётся только api.github.com.
     value=await decode(await this.fetchApi('/contents/'+path+'?ref='+head,{accept:'application/vnd.github.raw+json',cache:'force-cache',timeout:15000}));
    }
@@ -66,8 +70,8 @@ class Transport{
    return value;
    });
   })();
-  this.reads.set(id,work);
-  try{return await work;}finally{this.reads.delete(id);}
+  this.reads.set(requestId,work);
+  try{return await work;}finally{this.reads.delete(requestId);}
  }
  async send(envelope){
   if(!this.token)throw P.error('INBOX_NOT_CONFIGURED');

@@ -23,7 +23,7 @@ async function fixture({withTable=false,withQueue=false}={}){
  await publish();
  const audience=profile.id+'_transport';backend.files.set('data/v1/views/'+audience+'.enc',await S.sealKey({brokerPublicKey:broker?.publicKey||'fixture-broker',queueToken:'fixture-transport'},profile.readKey,{store,audience,revision:1}));
  function page(){
-  const context=vm.createContext({crypto:webcrypto,indexedDB,TextEncoder,TextDecoder,Buffer,clock,backend,structuredClone,console,navigator:{onLine:true},setInterval:()=>0});
+  const context=vm.createContext({crypto:webcrypto,indexedDB,TextEncoder,TextDecoder,Buffer,clock,backend,structuredClone,console,navigator:{onLine:true},setTimeout,clearTimeout,setInterval:()=>0});
   vm.runInContext(`window=globalThis;addEventListener=()=>{};const NativeDate=Date;Date=class extends NativeDate{constructor(...a){super(...(a.length?a:[clock.value]));}static now(){return clock.value;}};`,context);
   context.localStorage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
   for(const name of ['protocol.js','vault.js','access.js','reader.js','session.js','storage.js','queue.js','provider.js','client.js'])vm.runInContext(fs.readFileSync(path.join(__dirname,'../assets/github',name),'utf8'),context);
@@ -111,4 +111,12 @@ test('Настоящий отказ доступа при настройке н�
   const failed=await b.auth.getSession();assert.equal(failed.error?.code,'ACCESS_DENIED');assert.equal(failed.data.session,null);assert.equal(b.session.info(),null);
   assert.ok(events.includes('SIGNED_OUT'));assert.equal(b.publicSession(),null);
  }finally{a.session.signOut();b.session.signOut();}
+});
+test('Две вкладки одновременно запоминают вход одним ключом без потери первой копии',async()=>{
+ const f=await fixture(),a=f.page(),b=f.page();
+ const [first,second]=await Promise.all([a.storage.sealSession(a.fixtureProfile),b.storage.sealSession(b.fixtureProfile)]);
+ assert.equal((await a.storage.openSession(first)).id,f.profile.id);
+ assert.equal((await b.storage.openSession(second)).id,f.profile.id);
+ // Оба конверта доступны из одной новой вкладки; ключ не был заменён.
+ const next=f.page();assert.equal((await next.storage.openSession(first)).id,f.profile.id);assert.equal((await next.storage.openSession(second)).id,f.profile.id);
 });

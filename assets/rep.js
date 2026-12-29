@@ -13,19 +13,26 @@
   const rb = token ? A.sb : A.repClient();
   A.uiClient=rb;
   let data, error;
+  const temporary = e => e?.retryable === true || window.SverkaGitSession?.isTemporaryReadError?.(e) === true || e?.status === 0 || ['AbortError','TimeoutError','NetworkError'].includes(e?.name) || !e?.code && /fetch|network|timeout|load failed/i.test(e?.message || '');
+  function connectionFailure(remembered) {
+    fail(remembered ? 'Вход сохранён' : 'Нет связи', 'Не удалось получить подтверждение доступа. Повторите после восстановления связи.', '<button class="btn blue" id="rep-retry" type="button">Повторить</button>');
+    document.getElementById('rep-retry').onclick = () => location.reload();
+  }
   if (token) {
     ({ data, error } = await A.sb.rpc('get_rep_data', { p_token: token }));
     if (error) return ['ACCESS_DENIED','PROFILE_UNLOCK_FAILED','GITHUB_404','INVALID_ACCESS'].includes(error.code) ? fail('Ссылка недействительна', 'Доступ отключён, ссылка изменена или скопирована не полностью. Запросите личную ссылку в магазине.') : fail('Не удалось открыть кабинет', error.status===403||error.status===429?'Сервис временно ограничил запросы. Подождите и обновите страницу.':'Проверьте интернет и обновите страницу.');
     if (!data) return fail('Ссылка недействительна', 'Доступ отключён или ссылка заменена. Обратитесь к администратору.');
   } else {
-    let session = null;
-    try { ({ data: { session } } = await rb.auth.getSession()); } catch { session = null; }
+    let session = null, sessionError;
+    try { const result = await rb.auth.getSession(); session = result.data.session; sessionError = result.error; } catch (e) { sessionError = e; }
+    if (!session && temporary(sessionError)) { let remembered = false; try { remembered = !!localStorage.getItem(rb.auth.storageKey); } catch {} return connectionFailure(remembered); }
     if (!session) return loginForm();
     if(session.user?.email?.endsWith('@'+STAFF_DOMAIN)) return fail('Это кабинет представителя','Вы вошли как сотрудник магазина.','<a class="btn blue" href="app.html">Открыть приложение</a>');
     ({ data, error } = await rb.rpc('my_rep_data'));
     if (error) {
-      if (/JWT|token|401|PGRST30/i.test(error.message + (error.code || ''))) { await rb.auth.signOut({ scope: 'local' }).catch(() => {}); return loginForm(); }
-      return fail('Нет связи', 'Проверьте интернет и обновите страницу.');
+      if (temporary(error)) return connectionFailure(true);
+      if (['PGRST301','PGRST302','PGRST303','ACCESS_DENIED','SESSION_EXPIRED','SESSION_REQUIRED'].includes(error.code) || !error.code && /JWT|token|401/i.test(error.message || '')) { await rb.auth.signOut({ scope: 'local' }).catch(() => {}); return loginForm(); }
+      return connectionFailure(true);
     }
     if (!data) {
       if (session.user?.email?.endsWith('@' + STAFF_DOMAIN) || !session.user?.email?.endsWith('@' + REP_DOMAIN)) {
@@ -76,7 +83,7 @@
         A.toast(error.code === 'invalid_credentials' || /Invalid login/i.test(error.message) ? 'Неверный логин или пароль'
           : /banned/i.test(error.message) ? 'Вход отключён. Обратитесь в магазин.'
           : error.status === 404 ? 'Сервер входа вернул ошибку 404. Сообщите в магазин.'
-          : error.status === 0 || /fetch|network|abort/i.test(error.message) ? 'Нет связи с сервером входа' : 'Не удалось войти. Повторите попытку.', true);
+          : temporary(error) ? 'Нет связи с сервером входа' : 'Не удалось войти. Повторите попытку.', true);
       } finally { b.disabled = false; }
     });
   }
@@ -114,7 +121,8 @@
     ${A.searchBox('q', 'Магазин, №, сумма, комментарий')}
     <div id="per"></div>
     <div class="stats" id="stats"></div>
-    <div id="list"></div>`;
+    <div id="list"></div>
+    <p class="footer-note" style="text-align:center"><a href="data.html">Хранение данных и права пользователя</a></p>`;
 
   const $ = (id) => document.getElementById(id);
   $('seg').addEventListener('click', (e) => {

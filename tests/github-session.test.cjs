@@ -113,3 +113,15 @@ test('Старый refresh или ссылка не восстанавливаю
  f.session.signOut();release('a'.repeat(40));
  await assert.rejects(pending,{code:'SESSION_CHANGED'});assert.equal(f.session.info(),null);
 });
+
+test('Вход запрашивает свежий SHA, а 404 личного набора не превращается в ошибку логина',async()=>{
+ let requested;const f=await fixture({head:async options=>{requested=options;return 'a'.repeat(40);}});
+ const login=await loginPath(f.config.store,'fixture@staff.test');
+ const read=async (path,ref)=>{assert.equal(ref,'a'.repeat(40));if(path!==login)throw P.error('GITHUB_404');return f.files.get(path);};
+ const session=new Session({...f.config,read});
+ await assert.rejects(session.signIn('fixture@staff.test',password),{code:'GITHUB_404'});
+ assert.deepEqual(requested,{force:true});assert.equal(session.info(),null);
+ const missing=new Session({...f.config,read:async()=>{throw P.error('GITHUB_404');}});
+ await assert.rejects(missing.signIn('fixture@staff.test',password),{code:'LOGIN_NOT_FOUND'});
+ assert.equal(missing.info(),null);
+});

@@ -17,7 +17,8 @@ async function lock(profile,passwordHash,store){
 }
 async function unlock(envelope,password,expected){
  const inner=validate(envelope);
- if(typeof password!=='string'||password.length>1024||!B)throw P.error('PROFILE_UNLOCK_FAILED');
+ if(!B)throw P.error('READ_UNAVAILABLE');
+ if(typeof password!=='string'||password.length>1024)throw P.error('PROFILE_UNLOCK_FAILED');
  try{return await V.unlock(inner,await B.hash(password,envelope.bcryptSalt),expected);}catch{throw P.error('PROFILE_UNLOCK_FAILED');}
 }
 async function path(store,kind,secret){

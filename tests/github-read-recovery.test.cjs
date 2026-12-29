@@ -78,3 +78,20 @@ test('Ускоренная проверка квитанции не повыша
  f.transport.token='fixture-token';f.transport.publicReadUntil=Date.now()+60000;
  assert.equal(await f.transport.head({maxAge:2000}),head);assert.equal(f.calls.length,1);
 });
+
+test('Обязательный пакет входа: raw 404 проверяется через API на том же SHA',async()=>{
+ const f=fixture(async url=>url.startsWith('https://raw.')?json({},404):json({encrypted:true}));
+ assert.deepEqual(JSON.parse(JSON.stringify(await f.transport.read(file,head))),{encrypted:true});
+ assert.equal(f.calls.length,2);assert.ok(f.calls[1].url.endsWith('?ref='+head));
+});
+test('Вход проверяет свежий HEAD даже при сохранённом недавнем SHA',async()=>{
+ let sha=head;const f=fixture(async()=>json({object:{sha}}));
+ assert.equal(await f.transport.head(),head);sha='b'.repeat(40);
+ assert.equal(await f.transport.head(),head);
+ assert.equal(await f.transport.head({force:true}),sha);assert.equal(f.calls.length,2);
+});
+test('Обязательное чтение не делит результат null с необязательной квитанцией',async()=>{
+ const f=fixture(async url=>url.startsWith('https://raw.')?json({},404):json({encrypted:true}));
+ const [optional,required]=await Promise.all([f.transport.read(file,head,{optional:true}),f.transport.read(file,head)]);
+ assert.equal(optional,null);assert.equal(required.encrypted,true);
+});
